@@ -1,0 +1,59 @@
+# YoLoEx — Generic High-Throughput Multi-Stream YOLO Backend Foundation
+server:
+  host: "0.0.0.0"
+  port: 8080
+  cors_origins:
+    - "*"
+
+inference:
+  # Available backends: "pytorch_fast" | "tensorrt" | "ultralytics"
+  backend: "tensorrt"
+  model_path: "models/yolo11n.pt"
+  imgsz: 640
+  half: true
+  conf_threshold: 0.25
+  iou_threshold: 0.45
+  max_det: 100
+  batch_size: 30
+  # Max time (ms) to wait for a full batch when some cameras already have frames.
+  # Never waits on downstream post-processing!
+  batch_collect_ms: 8.0
+  # Engine cache directory for exported ONNX / TensorRT .engine files
+  engine_cache_dir: "models/cache"
+  # Optional class filter (empty = all COCO/model classes; e.g. [2, 3, 5, 7] for vehicles)
+  class_filter: []
+
+native:
+  # Use MSVC-compiled C++20 yolobase_native module (falls back to pure Python if disabled)
+  enabled: true
+  post_workers: 4
+
+tracking:
+  # ByteTrack parameters
+  track_high_thresh: 0.45
+  track_low_thresh: 0.15
+  new_track_thresh: 0.50
+  track_buffer: 30
+  match_thresh: 0.80
+  frame_rate: 30
+
+analytics:
+  pixel_to_meter: 0.05
+  cold_start_kmh: 25.0
+  static_speed_threshold_kmh: 2.0
+  static_timeout_seconds: 2.0
+  zone_margin: 0.15
+
+ingest:
+  # Default test source mode: "synthetic_traffic" | "rtsp" | "video_file"
+  mode: "synthetic_traffic"
+  num_streams: 30
+  fps: 30
+  width: 640
+  height: 480
+  # Optional real camera/video definitions (used when mode is "rtsp" or "video_file")
+  streams: []
+
+preview:
+  jpeg_quality: 75
+  max_fps: 20

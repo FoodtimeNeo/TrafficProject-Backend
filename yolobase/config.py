@@ -1,0 +1,97 @@
+"""Typed configuration loader for YoLoEx."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import BaseModel, Field
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_CONFIG_PATH = BASE_DIR / "config.yaml"
+
+
+class ServerConfig(BaseModel):
+    host: str = "0.0.0.0"
+    port: int = 8080
+    cors_origins: list[str] = Field(default_factory=lambda: ["*"])
+
+
+class InferenceConfig(BaseModel):
+    backend: str = "pytorch_fast"  # "pytorch_fast" | "tensorrt" | "ultralytics"
+    model_path: str = "models/yolo11n.pt"
+    imgsz: int = 640
+    half: bool = True
+    conf_threshold: float = 0.25
+    iou_threshold: float = 0.45
+    max_det: int = 100
+    batch_size: int = 30
+    batch_collect_ms: float = 8.0
+    engine_cache_dir: str = "models/cache"
+    class_filter: list[int] = Field(default_factory=list)
+
+
+class NativeConfig(BaseModel):
+    enabled: bool = True
+    post_workers: int = 4
+
+
+class TrackingConfig(BaseModel):
+    track_high_thresh: float = 0.45
+    track_low_thresh: float = 0.15
+    new_track_thresh: float = 0.50
+    track_buffer: int = 30
+    match_thresh: float = 0.80
+    frame_rate: int = 30
+
+
+class AnalyticsConfig(BaseModel):
+    pixel_to_meter: float = 0.05
+    cold_start_kmh: float = 25.0
+    static_speed_threshold_kmh: float = 2.0
+    static_timeout_seconds: float = 2.0
+    zone_margin: float = 0.15
+
+
+class StreamSpec(BaseModel):
+    id: str
+    name: str = ""
+    url: str = ""
+
+
+class IngestConfig(BaseModel):
+    mode: str = "synthetic_traffic"  # "synthetic_traffic" | "rtsp" | "video_file"
+    num_streams: int = 30
+    fps: int = 30
+    width: int = 640
+    height: int = 480
+    streams: list[StreamSpec] = Field(default_factory=list)
+
+
+class PreviewConfig(BaseModel):
+    jpeg_quality: int = 75
+    max_fps: int = 20
+
+
+class AppConfig(BaseModel):
+    server: ServerConfig = Field(default_factory=ServerConfig)
+    inference: InferenceConfig = Field(default_factory=InferenceConfig)
+    native: NativeConfig = Field(default_factory=NativeConfig)
+    tracking: TrackingConfig = Field(default_factory=TrackingConfig)
+    analytics: AnalyticsConfig = Field(default_factory=AnalyticsConfig)
+    ingest: IngestConfig = Field(default_factory=IngestConfig)
+    preview: PreviewConfig = Field(default_factory=PreviewConfig)
+
+    def resolve_path(self, rel_or_abs: str) -> Path:
+        p = Path(rel_or_abs)
+        return p if p.is_absolute() else (BASE_DIR / p)
+
+
+def load_config(path: Path | str | None = None) -> AppConfig:
+    cfg_path = Path(path) if path else DEFAULT_CONFIG_PATH
+    if not cfg_path.exists():
+        return AppConfig()
+    with open(cfg_path, "r", encoding="utf-8") as f:
+        raw: dict[str, Any] = yaml.safe_load(f) or {}
+    return AppConfig(**raw)

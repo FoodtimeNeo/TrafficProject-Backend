@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>YoLoEx — 30路并发后端验证台</title>
+  <style>
+    :root {
+      --bg: #0b1018;
+      --panel: #131b26;
+      --panel-2: #1a2433;
+      --border: #263447;
+      --text: #e6eef8;
+      --muted: #8fa3bc;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --purple: #a855f7;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      padding: 16px 20px 32px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand h1 { font-size: 20px; font-weight: 700; letter-spacing: 0.3px; }
+    .badge {
+      font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 999px;
+      background: var(--panel-2); border: 1px solid var(--border); color: var(--muted);
+    }
+    .badge.ok { color: var(--green); border-color: rgba(34,197,94,0.4); background: rgba(34,197,94,0.1); }
+    .badge.info { color: var(--accent); border-color: rgba(56,189,248,0.4); background: rgba(56,189,248,0.1); }
+
+    .controls {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px 14px; margin-bottom: 16px;
+    }
+    .ctrl-group { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+    select, input[type="number"] {
+      background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 5px 9px; font-size: 13px; outline: none;
+    }
+    select:focus, input:focus { border-color: var(--accent); }
+    button {
+      background: var(--accent); color: #06131f; font-weight: 600; border: none;
+      border-radius: 6px; padding: 6px 14px; font-size: 13px; cursor: pointer;
+    }
+    button:disabled { opacity: 0.55; cursor: wait; }
+    .status-msg { font-size: 12px; color: var(--amber); margin-left: auto; }
+
+    .kpi-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 12px; margin-bottom: 16px;
+    }
+    .kpi {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
+    }
+    .kpi .label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .kpi .value { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .kpi .sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+    .row-2 {
+      display: grid; grid-template-columns: 1.3fr 1fr; gap: 14px; margin-bottom: 16px;
+    }
+    @media (max-width: 1000px) { .row-2 { grid-template-columns: 1fr; } }
+
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px;
+    }
+    .card h2 { font-size: 14px; font-weight: 600; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
+    .stage-bar {
+      display: flex; height: 22px; border-radius: 6px; overflow: hidden;
+      background: var(--panel-2); margin: 8px 0 10px;
+    }
+    .stage-seg { height: 100%; transition: width 0.25s ease; }
+    .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--muted); }
+    .legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .dot { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+
+    .preview-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px;
+      margin-bottom: 16px;
+    }
+    .cam-tile {
+      background: #000; border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+      position: relative;
+    }
+    .cam-tile-hdr {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 6px 10px; background: var(--panel-2); font-size: 12px;
+    }
+    .cam-stage { position: relative; width: 100%; aspect-ratio: 4 / 3; background: #05080d; }
+    .cam-stage img, .cam-stage canvas {
+      position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill;
+    }
+
+    .stream-table-wrap { max-height: 360px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+    th, td { padding: 7px 10px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { position: sticky; top: 0; background: var(--panel-2); color: var(--muted); font-weight: 600; }
+    tr:hover { background: rgba(56,189,248,0.06); }
+    tr.pinned { background: rgba(56,189,248,0.12); }
+    .pill {
+      display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600;
+    }
+    .pill.online { background: rgba(34,197,94,0.15); color: var(--green); }
+    .pill.other { background: rgba(245,158,11,0.15); color: var(--amber); }
+    .pin-btn {
+      background: transparent; color: var(--accent); border: 1px solid rgba(56,189,248,0.4);
+      padding: 2px 8px; font-size: 11px; border-radius: 4px;
+    }
+    .pin-btn.active { background: var(--accent); color: #06131f; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>YoLoEx 多路并发验证台</h1>
+      <span id="wsBadge" class="badge">WS 连接中...</span>
+      <span id="nativeBadge" class="badge info">Native: --</span>
+      <span id="trtBadge" class="badge info">TensorRT: --</span>
+    </div>
+    <div style="font-size:12px; color:var(--muted)" id="gpuLabel">GPU: --</div>
+  </header>
+
+  <section class="controls">
+    <div class="ctrl-group">
+      <label>推理后端</label>
+      <select id="selBackend">
+        <option value="pytorch_fast">pytorch_fast (GPU直连预处理)</option>
+        <option value="tensorrt">tensorrt (FP16 极致加速)</option>
+        <option value="ultralytics">ultralytics (精度对照基线)</option>
+      </select>
+    </div>
+    <div class="ctrl-group">
+      <label>模型</label>
+      <select id="selModel">
+        <option value="models/yolo11n.pt">models/yolo11n.pt</option>
+        <option value="models/yolo11m.pt">models/yolo11m.pt</option>
+      </select>
+    </div>
+    <div class="ctrl-group">
+      <label>imgsz</label>
+      <select id="selImgsz">
+        <option value="640">640 (高精度)</option>
+        <option value="416">416 (高速)</option>
+      </select>
+    </div>
+    <div class="ctrl-group">
+      <label>并发路数</label>
+      <select id="selStreams">
+        <option value="1">1 路</option>
+        <option value="8">8 路</option>
+        <option value="16">16 路</option>
+        <option value="30" selected>30 路</option>
+        <option value="45">45 路</option>
+      </select>
+    </div>
+    <div class="ctrl-group">
+      <label>后处理引擎</label>
+      <select id="selNative">
+        <option value="true">C++20 ByteTrack (MSVC)</option>
+        <option value="false">Python 回退</option>
+      </select>
+    </div>
+    <button id="btnApply" onclick="applyConfig()">热切换配置</button>
+    <span class="status-msg" id="applyMsg"></span>
+  </section>
+
+  <section class="kpi-grid">
+    <div class="kpi">
+      <div class="label">总推理吞吐 (Total FPS)</div>
+      <div class="value" id="kTotalFps" style="color:var(--green)">--</div>
+      <div class="sub" id="kBatches">-- batches/s · avg_bs=--</div>
+    </div>
+    <div class="kpi">
+      <div class="label">单路平均帧率 (FPS/路)</div>
+      <div class="value" id="kPerFps" style="color:var(--accent)">--</div>
+      <div class="sub" id="kStreams">活跃 -- 路</div>
+    </div>
+    <div class="kpi">
+      <div class="label">端到端单批周期</div>
+      <div class="value" id="kCycleMs">--</div>
+      <div class="sub" id="kGpuFwd">GPU Forward: -- ms</div>
+    </div>
+    <div class="kpi">
+      <div class="label">C++ 跟踪+运动学</div>
+      <div class="value" id="kTrkMs" style="color:var(--purple)">--</div>
+      <div class="sub">单次释放GIL处理全批</div>
+    </div>
+    <div class="kpi">
+      <div class="label">GPU 显存占用</div>
+      <div class="value" id="kVram">--</div>
+      <div class="sub" id="kFrames">累计处理 -- 帧</div>
+    </div>
+  </section>
+
+  <section class="row-2">
+    <div class="card">
+      <h2>单批各阶段耗时拆解 <span id="stageSum" style="font-size:12px; color:var(--muted)"></span></h2>
+      <div class="stage-bar" id="stageBar">
+        <div id="segPack" class="stage-seg" style="background:#64748b;width:5%"></div>
+        <div id="segPre" class="stage-seg" style="background:#38bdf8;width:15%"></div>
+        <div id="segFwd" class="stage-seg" style="background:#22c55e;width:55%"></div>
+        <div id="segNms" class="stage-seg" style="background:#f59e0b;width:10%"></div>
+        <div id="segTrk" class="stage-seg" style="background:#a855f7;width:10%"></div>
+        <div id="segPlg" class="stage-seg" style="background:#ec4899;width:5%"></div>
+      </div>
+      <div class="legend">
+        <span><i class="dot" style="background:#64748b"></i>Pack(C++): <b id="vPack">0</b>ms</span>
+        <span><i class="dot" style="background:#38bdf8"></i>Pre(GPU): <b id="vPre">0</b>ms</span>
+        <span><i class="dot" style="background:#22c55e"></i>Forward: <b id="vFwd">0</b>ms</span>
+        <span><i class="dot" style="background:#f59e0b"></i>NMS(GPU): <b id="vNms">0</b>ms</span>
+        <span><i class="dot" style="background:#a855f7"></i>ByteTrack+Kin(C++): <b id="vTrk">0</b>ms</span>
+        <span><i class="dot" style="background:#ec4899"></i>Plugin: <b id="vPlg">0</b>ms</span>
+      </div>
+    </div>
+    <div class="card">
+      <h2>实时单路 FPS 趋势（最近 60s）</h2>
+      <canvas id="sparkCanvas" width="460" height="86" style="width:100%;height:86px;"></canvas>
+    </div>
+  </section>
+
+  <section class="card" style="margin-bottom:16px;">
+    <h2>
+      抽样画面预览（按需 MJPEG + 前端 Canvas 叠加检测框/ID/车速，不阻塞后端）
+      <span style="font-size:12px; color:var(--muted)">点击下方列表“预览”可切换（最多 6 路）</span>
+    </h2>
+    <div class="preview-grid" id="previewGrid"></div>
+  </section>
+
+  <section class="card">
+    <h2>全量并发路状态监控 <span style="font-size:12px; color:var(--muted)" id="tableNote"></span></h2>
+    <div class="stream-table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Stream ID</th>
+            <th>状态</th>
+            <th>源帧率</th>
+            <th>推理帧率</th>
+            <th>当前检测数</th>
+            <th>活跃轨迹数</th>
+            <th>累计分配ID数</th>
+            <th>平均车速 (km/h)</th>
+            <th>60s 车流</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="streamTbody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <script>
+    const COLORS = ["#38bdf8", "#22c55e", "#f59e0b", "#a855f7", "#ec4899", "#fb7185", "#2dd4bf", "#facc15"];
+    let pinnedStreams = ["cam-01", "cam-02", "cam-03", "cam-04"];
+    let ws = null;
+    let controlsSynced = false;
+
+    async function loadModels() {
+      try {
+        const res = await fetch("/api/v1/models");
+        const data = await res.json();
+        const sel = document.getElementById("selModel");
+        if (data.models && data.models.length) {
+          sel.innerHTML = data.models.map(m => `<option value="${m}">${m}</option>`).join("");
+        }
+      } catch (e) {}
+    }
+
+    function renderPreviewTiles() {
+      const grid = document.getElementById("previewGrid");
+      grid.innerHTML = pinnedStreams.map(cid => `
+        <div class="cam-tile" data-cid="${cid}">
+          <div class="cam-tile-hdr">
+            <span><b>${cid}</b> <span id="hdr-${cid}" style="color:var(--muted); margin-left:6px">--</span></span>
+            <button class="pin-btn" onclick="togglePin('${cid}')">关闭</button>
+          </div>
+          <div class="cam-stage">
+            <img src="/api/v1/streams/${cid}/mjpeg?fps=15" alt="${cid}" />
+            <canvas id="cvs-${cid}" width="640" height="480"></canvas>
+          </div>
+        </div>
+      `).join("");
+      sendSubscription();
+    }
+
+    function togglePin(cid) {
+      if (pinnedStreams.includes(cid)) {
+        pinnedStreams = pinnedStreams.filter(x => x !== cid);
+      } else {
+        if (pinnedStreams.length >= 6) pinnedStreams.shift();
+        pinnedStreams.push(cid);
+      }
+      renderPreviewTiles();
+    }
+
+    function sendSubscription() {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ subscribe: pinnedStreams }));
+      }
+    }
+
+    function drawBoxes(cid, data) {
+      const cvs = document.getElementById(`cvs-${cid}`);
+      if (!cvs) return;
+      const ctx = cvs.getContext("2d");
+      ctx.clearRect(0, 0, cvs.width, cvs.height);
+      const hdr = document.getElementById(`hdr-${cid}`);
+      if (hdr && data) {
+        hdr.textContent = `veh=${data.vehicle_count} | ${data.avg_speed_kmh} km/h | flow=${data.flow_per_min}/m`;
+      }
+      if (!data || !data.boxes) return;
+      ctx.lineWidth = 2;
+      ctx.font = "bold 12px monospace";
+      for (const b of data.boxes) {
+        const [x1, y1, x2, y2] = b.bbox;
+        const color = COLORS[Math.abs(b.track_id) % COLORS.length];
+        ctx.strokeStyle = color;
+        ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+        const label = `#${b.track_id} ${b.class_name} ${(b.confidence*100).toFixed(0)}% ${b.speed.toFixed(0)}km/h`;
+        const tw = ctx.measureText(label).width + 8;
+        const ly = Math.max(16, y1);
+        ctx.fillStyle = "rgba(11,16,24,0.78)";
+        ctx.fillRect(x1, ly - 15, tw, 16);
+        ctx.fillStyle = color;
+        ctx.fillText(label, x1 + 4, ly - 3);
+      }
+    }
+
+    function drawSparkline(history) {
+      const cvs = document.getElementById("sparkCanvas");
+      const ctx = cvs.getContext("2d");
+      const W = cvs.width, H = cvs.height;
+      ctx.clearRect(0, 0, W, H);
+      if (!history || history.length < 2) return;
+      const vals = history.map(x => x.per_stream_fps);
+      const maxV = Math.max(30, ...vals) * 1.1;
+      // Reference lines at 15 and 30 fps
+      ctx.strokeStyle = "rgba(143,163,188,0.2)";
+      ctx.setLineDash([4, 4]);
+      for (const ref of [15, 30]) {
+        const y = H - (ref / maxV) * (H - 12) - 6;
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+        ctx.fillStyle = "#8fa3bc"; ctx.font = "10px monospace";
+        ctx.fillText(`${ref}fps`, 4, y - 2);
+      }
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      vals.forEach((v, i) => {
+        const x = (i / (vals.length - 1)) * W;
+        const y = H - (v / maxV) * (H - 12) - 6;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+    }
+
+    function updateUI(payload) {
+      const m = payload.metrics;
+      if (!m) return;
+
+      if (!controlsSynced) {
+        document.getElementById("selBackend").value = m.backend;
+        document.getElementById("selModel").value = m.model_name;
+        document.getElementById("selImgsz").value = String(m.imgsz);
+        document.getElementById("selStreams").value = String(m.num_streams);
+        document.getElementById("selNative").value = String(m.use_native);
+        controlsSynced = true;
+      }
+
+      document.getElementById("gpuLabel").textContent = `GPU: ${m.gpu_name}`;
+      const nb = document.getElementById("nativeBadge");
+      nb.textContent = m.use_native ? `C++20 Native (${m.native_compiler})` : "Python Fallback";
+      nb.className = "badge " + (m.use_native ? "ok" : "");
+      const tb = document.getElementById("trtBadge");
+      tb.textContent = m.trt_available ? `TensorRT ${m.trt_version}` : "TensorRT 未安装";
+      tb.className = "badge " + (m.trt_available ? "ok" : "");
+
+      document.getElementById("kTotalFps").textContent = `${m.total_fps.toFixed(1)}`;
+      document.getElementById("kBatches").textContent = `${m.batches_per_sec} batches/s · avg_bs=${m.avg_batch_fill}`;
+      document.getElementById("kPerFps").textContent = `${m.per_stream_fps.toFixed(1)}`;
+      document.getElementById("kStreams").textContent = `活跃 ${m.num_streams} 路 (batch=${m.batch_size})`;
+      document.getElementById("kCycleMs").textContent = `${m.cycle_ms.toFixed(1)} ms`;
+      document.getElementById("kGpuFwd").textContent = `GPU Forward: ${m.forward_ms.toFixed(1)} ms`;
+      document.getElementById("kTrkMs").textContent = `${m.track_kinematics_ms.toFixed(2)} ms`;
+      document.getElementById("kVram").textContent = `${m.gpu_vram_alloc_mb.toFixed(0)} MB`;
+      document.getElementById("kFrames").textContent = `累计处理 ${m.total_frames_processed.toLocaleString()} 帧`;
+
+      // Stage breakdown bar
+      const sum = Math.max(0.01, m.pack_ms + m.preprocess_ms + m.forward_ms + m.nms_ms + m.track_kinematics_ms + m.plugin_ms);
+      document.getElementById("stageSum").textContent = `总计 ${sum.toFixed(2)} ms / 批`;
+      document.getElementById("segPack").style.width = `${(m.pack_ms / sum) * 100}%`;
+      document.getElementById("segPre").style.width = `${(m.preprocess_ms / sum) * 100}%`;
+      document.getElementById("segFwd").style.width = `${(m.forward_ms / sum) * 100}%`;
+      document.getElementById("segNms").style.width = `${(m.nms_ms / sum) * 100}%`;
+      document.getElementById("segTrk").style.width = `${(m.track_kinematics_ms / sum) * 100}%`;
+      document.getElementById("segPlg").style.width = `${(m.plugin_ms / sum) * 100}%`;
+
+      document.getElementById("vPack").textContent = m.pack_ms.toFixed(2);
+      document.getElementById("vPre").textContent = m.preprocess_ms.toFixed(2);
+      document.getElementById("vFwd").textContent = m.forward_ms.toFixed(2);
+      document.getElementById("vNms").textContent = m.nms_ms.toFixed(2);
+      document.getElementById("vTrk").textContent = m.track_kinematics_ms.toFixed(2);
+      document.getElementById("vPlg").textContent = m.plugin_ms.toFixed(2);
+
+      drawSparkline(payload.history);
+
+      if (payload.boxes) {
+        for (const cid of pinnedStreams) {
+          drawBoxes(cid, payload.boxes[cid]);
+        }
+      }
+
+      if (payload.streams) {
+        document.getElementById("tableNote").textContent = `共 ${payload.streams.length} 路`;
+        const tbody = document.getElementById("streamTbody");
+        tbody.innerHTML = payload.streams.map(s => {
+          const isPin = pinnedStreams.includes(s.stream_id);
+          return `
+            <tr class="${isPin ? 'pinned' : ''}">
+              <td><b>${s.stream_id}</b></td>
+              <td><span class="pill ${s.state === 'online' ? 'online' : 'other'}">${s.state}</span></td>
+              <td>${s.source_fps.toFixed(1)}</td>
+              <td style="color:var(--green);font-weight:600">${s.infer_fps.toFixed(1)}</td>
+              <td>${s.detections}</td>
+              <td>${s.tracks}</td>
+              <td>${s.total_ids}</td>
+              <td>${s.avg_speed_kmh.toFixed(1)}</td>
+              <td>${s.flow_per_min.toFixed(0)}</td>
+              <td><button class="pin-btn ${isPin ? 'active' : ''}" onclick="togglePin('${s.stream_id}')">${isPin ? '预览中' : '预览'}</button></td>
+            </tr>
+          `;
+        }).join("");
+      }
+    }
+
+    async function applyConfig() {
+      const btn = document.getElementById("btnApply");
+      const msg = document.getElementById("applyMsg");
+      btn.disabled = true;
+      const backend = document.getElementById("selBackend").value;
+      msg.textContent = backend === "tensorrt"
+        ? "切换至 TensorRT（首次构建 .engine 需 20~60 秒，构建后会永久缓存）..."
+        : "正在重载推理管线...";
+      try {
+        const body = {
+          backend,
+          model_path: document.getElementById("selModel").value,
+          imgsz: parseInt(document.getElementById("selImgsz").value, 10),
+          num_streams: parseInt(document.getElementById("selStreams").value, 10),
+          batch_size: parseInt(document.getElementById("selStreams").value, 10),
+          use_native: document.getElementById("selNative").value === "true",
+        };
+        const res = await fetch("/api/v1/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "切换失败");
+        msg.textContent = "配置已生效";
+        pinnedStreams = pinnedStreams.filter(id => parseInt(id.split("-")[1], 10) <= body.num_streams);
+        if (pinnedStreams.length === 0) pinnedStreams = ["cam-01"];
+        renderPreviewTiles();
+      } catch (e) {
+        msg.textContent = `错误: ${e.message}`;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function connectWS() {
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      ws = new WebSocket(`${proto}://${location.host}/ws/telemetry`);
+      const badge = document.getElementById("wsBadge");
+      ws.onopen = () => {
+        badge.textContent = "WS 已连接";
+        badge.className = "badge ok";
+        sendSubscription();
+      };
+      ws.onmessage = (ev) => {
+        try { updateUI(JSON.parse(ev.data)); } catch (e) {}
+      };
+      ws.onclose = () => {
+        badge.textContent = "WS 断开，重连中...";
+        badge.className = "badge";
+        setTimeout(connectWS, 1500);
+      };
+    }
+
+    loadModels().then(() => {
+      renderPreviewTiles();
+      connectWS();
+    });
+  </script>
+</body>
+</html>

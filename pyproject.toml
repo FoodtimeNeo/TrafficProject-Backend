@@ -1,0 +1,9 @@
+[project]
+name = "yolobase"
+version = "1.0.0"
+description = "High-throughput multi-stream YOLO backend foundation (Python + MSVC C++20 + TensorRT)"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

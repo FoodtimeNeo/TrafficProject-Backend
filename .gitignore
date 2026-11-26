@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# C++ / CMake build artifacts & compiled extensions
+native/build/
+yolobase/native/*.pyd
+yolobase/native/*.so
+yolobase/native/*.dll
+
+# Model weights & hardware-specific TensorRT/ONNX engine caches
+models/*.pt
+models/*.onnx
+models/*.engine
+models/cache/
+
+# Logs & OS
+logs/
+*.log
+.DS_Store
+Thumbs.db
