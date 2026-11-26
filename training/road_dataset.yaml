@@ -1,17 +1,27 @@
-# YoLoEx 道路监控 6 类标准数据集配置模板
-# 推荐混合数据来源：
-#   1. 自采现场卡口/高空视频抽帧（经 training/auto_label.py + X-AnyLabeling 复核）
-#   2. 开源路侧数据集：DAIR-V2X-I / TUMTraf / UA-DETRAC / MIO-TCD
+# YoLoEx 道路监控 8 类标准数据集配置（人车一体两/三轮框规范）
+# 类别设计说明：
+#   0: Person    - 仅标注步行/站立行人（不含骑行者，骑行者已与两/三轮车自动融合）
+#   1: Car       - 轿车、SUV、出租车、普通警车
+#   2: Van       - 面包车、MPV、轻客、皮卡、救护车
+#   3: Bus       - 公交车、大巴、校车
+#   4: Truck     - 厢式货车、重卡、渣土车、消防车、洒水车、工程车
+#   5: MotorBike - 摩托车、电动车、踏板车（含骑行者整体外接框）
+#   6: Bike      - 人力自行车、共享单车（含骑行者整体外接框）
+#   7: Tricycle  - 快递三轮车、电动/棚顶/货运三轮车（含骑行者整体外接框）
+#
+# 数据集目录位于 F:\20570\YoLoEx\train\datasets\road_8cls
 
-path: ../datasets/road_v1
+path: F:/20570/YoLoEx/train/datasets/road_8cls
 train: images/train
 val: images/val
 test: images/test
 
 names:
-  0: car
-  1: truck
-  2: bus
-  3: motorcycle
-  4: bicycle
-  5: person
+  0: Person
+  1: Car
+  2: Van
+  3: Bus
+  4: Truck
+  5: MotorBike
+  6: Bike
+  7: Tricycle

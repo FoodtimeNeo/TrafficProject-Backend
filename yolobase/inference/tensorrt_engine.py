@@ -10,6 +10,7 @@ Key features:
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
 from pathlib import Path
@@ -138,6 +139,8 @@ class TensorRTEngine(BaseInferenceEngine):
         pt_model = YOLO(model_path)
         self.class_names = {int(k): str(v) for k, v in pt_model.names.items()}
         self._stride = int(max(getattr(pt_model.model, "stride", torch.tensor([32])).max().item(), 32))
+        detect_head = pt_model.model.model[-1] if hasattr(pt_model.model, "model") else None
+        self._end2end = bool(getattr(detect_head, "end2end", False))
 
         rx1, ry1, rx2, ry2 = resolve_roi_pixels(self.frame_h, self.frame_w, self.roi)
         self._in_h, self._in_w, _, _, _, _, _ = compute_letterbox_params(
@@ -155,7 +158,11 @@ class TensorRTEngine(BaseInferenceEngine):
             and hasattr(trt.NetworkDefinitionCreationFlag, "STRONGLY_TYPED")
         )
 
-        stem = Path(model_path).stem
+        mp = Path(model_path).resolve()
+        st = mp.stat() if mp.exists() else None
+        sig_src = f"{mp}:{st.st_size if st else 0}:{int(st.st_mtime) if st else 0}"
+        short_hash = hashlib.md5(sig_src.encode("utf-8")).hexdigest()[:8]
+        stem = f"{mp.stem}_{short_hash}"
         tag = f"{stem}_{self._in_h}x{self._in_w}_b{self.max_batch}_{self.precision}_{_gpu_arch_tag()}_trt{TRT_VERSION}"
         onnx_prec = "fp16" if self._use_strongly_typed_fp16 else "fp32"
         self.onnx_path = self.cache_dir / f"{stem}_{self._in_h}x{self._in_w}_{onnx_prec}_dyn.onnx"
@@ -463,6 +470,7 @@ class TensorRTEngine(BaseInferenceEngine):
                 class_filter=self._class_filter_tensor,
                 roi_x1=rx1,
                 roi_y1=ry1,
+                end2end=self._end2end,
             )
             self._cuda_stream.synchronize()
         t3 = time.perf_counter()

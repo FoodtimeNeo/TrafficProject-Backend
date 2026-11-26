@@ -1,31 +1,28 @@
-"""Semi-automated road frame sampler & pre-labeler (YOLO + X-AnyLabeling JSON export).
+"""Semi-automated road frame sampler & 8-class pre-labeler (YOLO + X-AnyLabeling JSON export).
 
 Workflow:
   1. Extract motion-diverse frames from raw road videos / RTSP recordings (skipping duplicate static frames)
-  2. Run a large high-res teacher model (e.g. yolo11m/yolo11l/yolo11x @ imgsz=960) to pre-label vehicles
-  3. Export BOTH standard YOLO `.txt` labels AND X-AnyLabeling `.json` files so you can open the folder
-     directly in X-AnyLabeling (CVHub520/X-AnyLabeling) for 5-10x faster human review & correction.
+  2. Run a strong teacher model (either a trained road_8cls model OR a COCO model) to pre-label targets
+  3. Automatically apply Holistic Rider-Vehicle Box Fusion so two/three-wheelers enclose rider + vehicle
+  4. Export BOTH standard 8-class YOLO `.txt` labels AND X-AnyLabeling `.json` files for rapid review
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import cv2
 import numpy as np
 from ultralytics import YOLO
 
-# Default COCO -> 6-class road monitoring schema
-COCO_TO_ROAD = {
-    2: (0, "car"),
-    7: (1, "truck"),
-    5: (2, "bus"),
-    3: (3, "motorcycle"),
-    1: (4, "bicycle"),
-    0: (5, "person"),
-}
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from training.taxonomy import CLASS_NAMES, COCO_TO_ROAD8, Box, format_yolo_lines, fuse_riders_and_vehicles
 
 
 def sample_diverse_frames(
@@ -76,10 +73,14 @@ def prelabel_directory(
     imgsz: int = 960,
     conf: float = 0.25,
     export_xanylabeling: bool = True,
+    fuse_riders: bool = True,
 ) -> int:
-    """Run high-res teacher inference to generate YOLO .txt + X-AnyLabeling .json pre-labels."""
+    """Run high-res teacher inference to generate 8-class YOLO .txt + X-AnyLabeling .json pre-labels."""
     labels_dir.mkdir(parents=True, exist_ok=True)
     model = YOLO(teacher_model)
+    model_names = getattr(model, "names", {}) or {}
+    is_road8_model = (len(model_names) == 8 and str(model_names.get(7, "")).lower() == "tricycle")
+
     exts = {".jpg", ".jpeg", ".png", ".bmp"}
     img_paths = sorted(p for p in images_dir.iterdir() if p.suffix.lower() in exts)
     if not img_paths:
@@ -94,34 +95,36 @@ def prelabel_directory(
         h, w = img.shape[:2]
         res = model(img, imgsz=imgsz, conf=conf, verbose=False)[0]
 
-        yolo_lines: list[str] = []
-        shapes: list[dict] = []
-
+        raw_boxes: list[Box] = []
         if res.boxes is not None and len(res.boxes) > 0:
             data = res.boxes.data.cpu().numpy()
-            for x1, y1, x2, y2, score, raw_cls in data:
-                mapped = COCO_TO_ROAD.get(int(raw_cls))
-                if mapped is None:
-                    continue
-                cls_id, cls_name = mapped
-                xc = ((x1 + x2) * 0.5) / w
-                yc = ((y1 + y2) * 0.5) / h
-                bw = (x2 - x1) / w
-                bh = (y2 - y1) / h
-                yolo_lines.append(f"{cls_id} {xc:.6f} {yc:.6f} {bw:.6f} {bh:.6f}")
-                shapes.append({
-                    "label": cls_name,
-                    "score": round(float(score), 4),
-                    "points": [[float(x1), float(y1)], [float(x2), float(y2)]],
+            for x1, y1, x2, y2, _score, raw_cls in data:
+                rc = int(raw_cls)
+                if is_road8_model:
+                    if rc not in CLASS_NAMES:
+                        continue
+                    cid = rc
+                else:
+                    if rc not in COCO_TO_ROAD8:
+                        continue
+                    cid = COCO_TO_ROAD8[rc]
+                raw_boxes.append(Box(cid, float(x1) / w, float(y1) / h, float(x2) / w, float(y2) / h))
+
+        final_boxes = fuse_riders_and_vehicles(raw_boxes)[0] if fuse_riders else raw_boxes
+        (labels_dir / f"{img_path.stem}.txt").write_text(format_yolo_lines(final_boxes), encoding="utf-8")
+        total_boxes += len(final_boxes)
+
+        if export_xanylabeling:
+            shapes = [
+                {
+                    "label": CLASS_NAMES[b.cls_id],
+                    "points": [[b.x1 * w, b.y1 * h], [b.x2 * w, b.y2 * h]],
                     "group_id": None,
                     "shape_type": "rectangle",
                     "flags": {},
-                })
-                total_boxes += 1
-
-        (labels_dir / f"{img_path.stem}.txt").write_text("\n".join(yolo_lines), encoding="utf-8")
-
-        if export_xanylabeling:
+                }
+                for b in final_boxes
+            ]
             json_obj = {
                 "version": "2.4.0",
                 "flags": {},
@@ -135,14 +138,14 @@ def prelabel_directory(
                 json.dumps(json_obj, indent=2, ensure_ascii=False), encoding="utf-8"
             )
 
-    print(f"Pre-labeled {len(img_paths)} images ({total_boxes} boxes) -> {labels_dir}")
+    print(f"Pre-labeled {len(img_paths)} images ({total_boxes} 8-class boxes) -> {labels_dir}")
     if export_xanylabeling:
         print(f"X-AnyLabeling JSON files written alongside images in {images_dir}")
     return total_boxes
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Sample road video frames and pre-label with a strong teacher model")
+    parser = argparse.ArgumentParser(description="Sample road video frames and pre-label into road_8cls")
     parser.add_argument("--video", type=str, default="", help="Optional video file to sample frames from")
     parser.add_argument("--images", type=str, required=True, help="Directory of images to pre-label")
     parser.add_argument("--labels", type=str, required=True, help="Output directory for YOLO .txt labels")
@@ -152,6 +155,7 @@ def main() -> None:
     parser.add_argument("--every-n", type=int, default=15)
     parser.add_argument("--max-frames", type=int, default=500)
     parser.add_argument("--no-xanylabeling", action="store_true")
+    parser.add_argument("--no-fuse-riders", action="store_true")
     args = parser.parse_args()
 
     img_dir = Path(args.images)
@@ -168,6 +172,7 @@ def main() -> None:
         imgsz=args.imgsz,
         conf=args.conf,
         export_xanylabeling=not args.no_xanylabeling,
+        fuse_riders=not args.no_fuse_riders,
     )
 
 

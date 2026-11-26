@@ -110,48 +110,70 @@ def gpu_decode_yolo11_batch(
     class_filter: Optional[torch.Tensor] = None,
     roi_x1: int = 0,
     roi_y1: int = 0,
+    end2end: Optional[bool] = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Decode raw YOLO11 Detect head output (B, 4+nc, N_anchors) on GPU into CSR NumPy arrays."""
+    """Decode raw YOLO11/12 (B, 4+nc, A) OR end-to-end NMS-free YOLO26 (B, K, 6) output on GPU."""
     if isinstance(pred, (tuple, list)):
         pred = pred[0]
 
     B = int(pred.shape[0])
     p = pred.float()
-    boxes_xywh = p[:, :4, :].transpose(1, 2)        # (B, A, 4)
-    cls_scores = p[:, 4:, :].transpose(1, 2)        # (B, A, nc)
 
-    scores, cls_ids = cls_scores.max(dim=2)         # (B, A)
-    keep_mask = scores >= conf_threshold
-    if class_filter is not None and class_filter.numel() > 0:
-        keep_mask = keep_mask & torch.isin(cls_ids, class_filter)
+    # Auto-detect end-to-end NMS-free format (e.g. YOLO26: (B, max_det, 6) = [x1, y1, x2, y2, score, cls])
+    is_e2e = bool(end2end) if end2end is not None else (p.ndim == 3 and p.shape[2] == 6 and p.shape[1] != 6)
 
-    nz = keep_mask.nonzero(as_tuple=False)
-    if nz.numel() == 0:
-        return np.zeros(B + 1, dtype=np.int32), np.empty((0, 6), dtype=np.float32)
+    if is_e2e:
+        scores = p[:, :, 4]
+        cls_ids = p[:, :, 5].long()
+        keep_mask = scores >= conf_threshold
+        if class_filter is not None and class_filter.numel() > 0:
+            keep_mask = keep_mask & torch.isin(cls_ids, class_filter)
 
-    b_idx = nz[:, 0]
-    a_idx = nz[:, 1]
-    sel_xywh = boxes_xywh[b_idx, a_idx]
-    sel_scores = scores[b_idx, a_idx]
-    sel_cls = cls_ids[b_idx, a_idx]
+        nz = keep_mask.nonzero(as_tuple=False)
+        if nz.numel() == 0:
+            return np.zeros(B + 1, dtype=np.int32), np.empty((0, 6), dtype=np.float32)
 
-    half_w = sel_xywh[:, 2] * 0.5
-    half_h = sel_xywh[:, 3] * 0.5
-    xyxy = torch.stack(
-        (sel_xywh[:, 0] - half_w, sel_xywh[:, 1] - half_h,
-         sel_xywh[:, 0] + half_w, sel_xywh[:, 1] + half_h),
-        dim=1,
-    )
+        b_idx = nz[:, 0]
+        k_idx = nz[:, 1]
+        xyxy = p[b_idx, k_idx, :4].clone()
+        sel_scores = scores[b_idx, k_idx]
+        sel_cls = cls_ids[b_idx, k_idx]
+    else:
+        boxes_xywh = p[:, :4, :].transpose(1, 2)        # (B, A, 4)
+        cls_scores = p[:, 4:, :].transpose(1, 2)        # (B, A, nc)
 
-    # Single batched class-aware GPU NMS
-    max_wh = 7680.0
-    offset = (b_idx * 100 + sel_cls).float() * max_wh
-    keep = tv_nms(xyxy + offset[:, None], sel_scores, iou_threshold)
+        scores, cls_ids = cls_scores.max(dim=2)         # (B, A)
+        keep_mask = scores >= conf_threshold
+        if class_filter is not None and class_filter.numel() > 0:
+            keep_mask = keep_mask & torch.isin(cls_ids, class_filter)
 
-    b_idx = b_idx[keep]
-    xyxy = xyxy[keep]
-    sel_scores = sel_scores[keep]
-    sel_cls = sel_cls[keep]
+        nz = keep_mask.nonzero(as_tuple=False)
+        if nz.numel() == 0:
+            return np.zeros(B + 1, dtype=np.int32), np.empty((0, 6), dtype=np.float32)
+
+        b_idx = nz[:, 0]
+        a_idx = nz[:, 1]
+        sel_xywh = boxes_xywh[b_idx, a_idx]
+        sel_scores = scores[b_idx, a_idx]
+        sel_cls = cls_ids[b_idx, a_idx]
+
+        half_w = sel_xywh[:, 2] * 0.5
+        half_h = sel_xywh[:, 3] * 0.5
+        xyxy = torch.stack(
+            (sel_xywh[:, 0] - half_w, sel_xywh[:, 1] - half_h,
+             sel_xywh[:, 0] + half_w, sel_xywh[:, 1] + half_h),
+            dim=1,
+        )
+
+        # Single batched class-aware GPU NMS
+        max_wh = 7680.0
+        offset = (b_idx * 100 + sel_cls).float() * max_wh
+        keep = tv_nms(xyxy + offset[:, None], sel_scores, iou_threshold)
+
+        b_idx = b_idx[keep]
+        xyxy = xyxy[keep]
+        sel_scores = sel_scores[keep]
+        sel_cls = sel_cls[keep]
 
     # Un-letterbox + remap ROI offset back into full original (src_w, src_h) coordinates
     inv_scale = 1.0 / scale

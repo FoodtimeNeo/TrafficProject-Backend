@@ -46,9 +46,11 @@ class PyTorchFastEngine(BaseInferenceEngine):
         if self.half:
             self._nn_model.half()
         self._stride = int(max(getattr(self._nn_model, "stride", torch.tensor([32])).max().item(), 32))
+        detect_head = self._nn_model.model[-1] if hasattr(self._nn_model, "model") else None
+        self._end2end = bool(getattr(detect_head, "end2end", False))
         logger.info(
-            "PyTorchFastEngine loaded %s on %s (half=%s, imgsz=%d, stride=%d)",
-            model_path, self.device, self.half, self.imgsz, self._stride,
+            "PyTorchFastEngine loaded %s on %s (half=%s, imgsz=%d, stride=%d, end2end=%s)",
+            model_path, self.device, self.half, self.imgsz, self._stride, self._end2end,
         )
 
     def warmup(self, batch_size: int = 1) -> None:
@@ -101,6 +103,7 @@ class PyTorchFastEngine(BaseInferenceEngine):
             class_filter=self._class_filter_tensor,
             roi_x1=rx1,
             roi_y1=ry1,
+            end2end=self._end2end,
         )
         t3 = time.perf_counter()
 

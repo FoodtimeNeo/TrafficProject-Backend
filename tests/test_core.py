@@ -281,3 +281,75 @@ def test_training_nwd_and_cwd_losses():
     kd.backward()
     assert torch.isfinite(kd) and s_feat.grad is not None
 
+
+def test_holistic_rider_vehicle_box_fusion():
+    """Verify Rider + MotorBike/Bike/Tricycle boxes fuse into single holistic boxes while walkers stay Person."""
+    from training.taxonomy import BIKE_ID, CAR_ID, MOTORBIKE_ID, PERSON_ID, Box, fuse_riders_and_vehicles
+
+    boxes = [
+        # Explicit rider sitting atop a motorbike -> should fuse into MotorBike union box
+        Box(MOTORBIKE_ID, 0.20, 0.50, 0.30, 0.70),
+        Box(PERSON_ID, 0.21, 0.38, 0.29, 0.58, is_explicit_rider=True),
+        # Implicit pedestrian clearly riding a bicycle -> should fuse into Bike union box
+        Box(BIKE_ID, 0.50, 0.55, 0.58, 0.72),
+        Box(PERSON_ID, 0.51, 0.43, 0.57, 0.62, is_explicit_rider=False),
+        # Seated driver inside a car -> should be dropped
+        Box(CAR_ID, 0.70, 0.45, 0.90, 0.70),
+        Box(PERSON_ID, 0.75, 0.48, 0.82, 0.58, is_explicit_rider=True),
+        # Walking pedestrian far from any two-wheeler -> must remain Person
+        Box(PERSON_ID, 0.05, 0.40, 0.10, 0.65, is_explicit_rider=False),
+    ]
+    fused, stats = fuse_riders_and_vehicles(boxes)
+    assert stats["fused_explicit_riders"] == 1
+    assert stats["fused_implicit_riders"] == 1
+    assert stats["dropped_inside_vehicle"] == 1
+
+    by_cls = {b.cls_id: b for b in fused}
+    assert len(fused) == 4
+    assert set(by_cls.keys()) == {PERSON_ID, CAR_ID, MOTORBIKE_ID, BIKE_ID}
+    # MotorBike union box must enclose rider top (0.38) and bike bottom (0.70)
+    assert abs(by_cls[MOTORBIKE_ID].y1 - 0.38) < 1e-6
+    assert abs(by_cls[MOTORBIKE_ID].y2 - 0.70) < 1e-6
+    # Bike union box must enclose rider top (0.43) and bike bottom (0.72)
+    assert abs(by_cls[BIKE_ID].y1 - 0.43) < 1e-6
+    assert abs(by_cls[BIKE_ID].y2 - 0.72) < 1e-6
+
+
+def test_yolo26_end2end_inference_matches_ultralytics():
+    """Verify YOLO26 native NMS-free (end2end) models work in PyTorchFastEngine & TensorRTEngine."""
+    model_path = BASE_DIR / "models" / "yolo26s.pt"
+    if not model_path.exists():
+        pytest.skip("yolo26s.pt not downloaded yet")
+
+    pool = SyntheticTrafficPool(num_streams=1, width=640, height=480, vehicles_per_stream=5)
+    frame = np.empty((480, 640, 3), dtype=np.uint8)
+    pool._render_frame(0, 0.05, frame)
+    batch = torch.from_numpy(frame[None, ...].copy())
+
+    ref_eng = UltralyticsEngine(str(model_path), imgsz=640, conf_threshold=0.25, iou_threshold=0.45, max_batch=1)
+    fast_eng = PyTorchFastEngine(str(model_path), imgsz=640, conf_threshold=0.25, iou_threshold=0.45, max_batch=1)
+    assert fast_eng._end2end is True
+
+    ref_res = ref_eng.infer_batch(batch, 1)
+    fast_res = fast_eng.infer_batch(batch, 1)
+    assert len(ref_res.flat_dets) >= 1
+    assert len(fast_res.flat_dets) >= 1
+    iou = _box_iou_matrix(ref_res.flat_dets[:, :4], fast_res.flat_dets[:, :4])
+    assert float(iou.max(axis=1).mean()) > 0.90
+
+    if TRT_AVAILABLE:
+        trt_eng = TensorRTEngine(
+            str(model_path),
+            cache_dir=str(BASE_DIR / "models" / "cache"),
+            imgsz=640,
+            precision="fp16",
+            conf_threshold=0.25,
+            max_batch=8,
+        )
+        assert trt_eng._end2end is True
+        trt_res = trt_eng.infer_batch(batch, 1)
+        assert len(trt_res.flat_dets) >= 1
+        iou_trt = _box_iou_matrix(ref_res.flat_dets[:, :4], trt_res.flat_dets[:, :4])
+        assert float(iou_trt.max(axis=1).mean()) > 0.90
+
+

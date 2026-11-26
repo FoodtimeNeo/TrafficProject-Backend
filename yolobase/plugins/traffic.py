@@ -70,11 +70,15 @@ class TrafficAnalyticsPlugin(BasePlugin):
                     }
                     for o in r.objects
                 ]
+                cls_counts: dict[str, int] = {}
+                for o in r.objects:
+                    cls_counts[o.class_name] = cls_counts.get(o.class_name, 0) + 1
                 self._latest[cid] = {
                     "stream_id": cid,
                     "frame_id": r.frame_id,
                     "timestamp_ms": r.timestamp_ms,
                     "vehicle_count": r.vehicle_count,
+                    "class_counts": cls_counts,
                     "entry_count": r.entry_count,
                     "exit_count": r.exit_count,
                     "flow_per_min": round(r.flow_per_min, 1),

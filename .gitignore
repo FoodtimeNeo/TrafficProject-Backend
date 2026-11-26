@@ -16,10 +16,16 @@ yolobase/native/*.so
 yolobase/native/*.dll
 
 # Model weights & hardware-specific TensorRT/ONNX engine caches
+*.pt
 models/*.pt
 models/*.onnx
 models/*.engine
 models/cache/
+
+# Local training datasets, raw downloads, and experiment runs
+train/
+datasets/
+runs/
 
 # Logs & OS
 logs/
