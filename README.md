@@ -13,14 +13,20 @@
    - 全部模块均内置纯 Python 回退实现（`config.yaml` 中 `native.enabled: false` 一键切换）。
 
 2. **三后端统一 GPU 推理层 (`yolobase/inference/`)**
-   - `pytorch_fast`：零额外依赖，绕过 Ultralytics CPU 预处理，Pinned Memory → GPU 批量 LetterBox/归一化 → `model.model(x)` → GPU 批量 NMS。
-   - `tensorrt`：自动导出 `.pt → .onnx → .engine (FP16)` 并缓存到 `models/cache/`，通过 PyTorch CUDA 张量指针零拷贝执行 `execute_async_v3`。
+   - `tensorrt`：支持 **TensorRT 11 强类型 FP16 与 ModelOpt INT8 Q/DQ 量化**、**静态满批 CUDA Graph 捕获回放**、独立非默认 CUDA Stream、以及 **GPU 零拷贝道路 ROI 裁剪**，首次自动导出缓存至 `models/cache/`。
+   - `pytorch_fast`：零额外依赖，绕过 Ultralytics CPU 预处理，Pinned Memory → GPU 批量 ROI/LetterBox/归一化 → `model.model(x)` → GPU 批量 NMS。
    - `ultralytics`：保留作为精度/速度对照基线。
+   - 支持 **交错跳帧卡尔曼插值 (`detect_stride=1/2/3`)**：每 K 帧做一次 GPU 检测，中间帧通过 C++20 `NativeByteTracker::predict_only()` 平滑外推，轻松扩展至 **60+ 路**高并发或 `YOLO11l` 大模型。
 
 3. **可插拔业务插件层 (`yolobase/plugins/`)**
    - 继承 `BasePlugin` 即可挂载任意下游业务（默认内置 `TrafficAnalyticsPlugin`，完整保留 8 字段 LSTM 特征输出与 15 分钟滑动窗口累计统计）。
 
-4. **内置压测源 + 轻量验证前端 (`frontend/index.html`)**
+4. **道路标注、提精训练与量化工具链 (`training/`)**
+   - `training/auto_label.py`：运动去重抽帧 + 大模型预标注（同时导出 YOLO `.txt` 与 **X-AnyLabeling** `.json`）。
+   - `training/dataset_audit.py`：数据集体检、远端微小框统计与高置信度漏标挖掘。
+   - `training/nwd_loss.py` & `training/train_road.py`：支持 **NWD 远端小目标混合损失**、**CWD 教师→学生知识蒸馏**、**ModelOpt INT8 QAT 量化感知微调** 与一键导出 TensorRT 11 引擎（详见 [training/README.md](training/README.md)）。
+
+5. **内置压测源 + 轻量验证前端 (`frontend/index.html`)**
    - 内置 1~60 路真实车辆素材多车道合成压测源（不依赖外部 RTSP 即可满载验证检测、跟踪与车速）。
    - 前端提供实时帧率监控、各阶段耗时拆解、运行时热切换后端/模型/并发路数、以及按需 MJPEG + Canvas 抽样预览。
 

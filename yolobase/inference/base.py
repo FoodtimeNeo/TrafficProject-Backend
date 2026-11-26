@@ -1,9 +1,8 @@
-"""Unified GPU inference engine interface and shared GPU pre/post-processing."""
+"""Unified GPU inference engine interface and shared GPU pre/post-processing with ROI support."""
 
 from __future__ import annotations
 
 import abc
-import time
 from dataclasses import dataclass
 from typing import Optional
 
@@ -26,6 +25,17 @@ class BatchInferenceResult:
     @property
     def total_ms(self) -> float:
         return self.preprocess_ms + self.forward_ms + self.nms_ms
+
+
+def resolve_roi_pixels(src_h: int, src_w: int, roi: Optional[list[float]]) -> tuple[int, int, int, int]:
+    """Convert normalized [x1, y1, x2, y2] ROI to valid pixel bounds (rx1, ry1, rx2, ry2)."""
+    if not roi or len(roi) != 4:
+        return 0, 0, src_w, src_h
+    rx1 = max(0, min(src_w - 32, int(round(roi[0] * src_w))))
+    ry1 = max(0, min(src_h - 32, int(round(roi[1] * src_h))))
+    rx2 = max(rx1 + 32, min(src_w, int(round(roi[2] * src_w))))
+    ry2 = max(ry1 + 32, min(src_h, int(round(roi[3] * src_h))))
+    return rx1, ry1, rx2, ry2
 
 
 def compute_letterbox_params(src_h: int, src_w: int, imgsz: int, stride: int = 32) -> tuple[int, int, int, int, float, int, int]:
@@ -51,25 +61,31 @@ def gpu_preprocess_batch(
     half: bool,
     imgsz: int,
     stride: int = 32,
-) -> tuple[torch.Tensor, float, int, int]:
-    """Transfer uint8 BGR batch (B, H, W, 3) to GPU and letterbox+normalize on GPU.
+    roi: Optional[list[float]] = None,
+) -> tuple[torch.Tensor, float, int, int, int, int]:
+    """Transfer uint8 BGR batch (B, H, W, 3) to GPU, optionally slice ROI, and letterbox+normalize on GPU.
 
-    Matches Ultralytics LetterBox geometry identically while eliminating ~15-25ms
-    of serial CPU OpenCV preprocessing per 30-frame batch.
+    Returns: (input_tensor, scale, pad_left, pad_top, roi_x1, roi_y1)
     """
     src = batch_u8_cpu[:count]
     src_h, src_w = int(src.shape[1]), int(src.shape[2])
+    rx1, ry1, rx2, ry2 = resolve_roi_pixels(src_h, src_w, roi)
+    crop_h, crop_w = ry2 - ry1, rx2 - rx1
+
     in_h, in_w, new_h, new_w, scale, pad_top, pad_left = compute_letterbox_params(
-        src_h, src_w, imgsz, stride=stride
+        crop_h, crop_w, imgsz, stride=stride
     )
 
     x = src.to(device, non_blocking=True)  # (B, H, W, 3) uint8
+    if rx1 > 0 or ry1 > 0 or rx2 < src_w or ry2 < src_h:
+        x = x[:, ry1:ry2, rx1:rx2, :]
+
     # BGR -> RGB, HWC -> CHW, normalize to [0, 1]
     x = x.permute(0, 3, 1, 2).flip(1)
     x = x.half() if half else x.float()
     x.mul_(1.0 / 255.0)
 
-    if new_h != src_h or new_w != src_w:
+    if new_h != crop_h or new_w != crop_w:
         x = F.interpolate(x, size=(new_h, new_w), mode="bilinear", align_corners=False)
 
     pad_right = in_w - new_w - pad_left
@@ -77,7 +93,7 @@ def gpu_preprocess_batch(
     if pad_left or pad_right or pad_top or pad_bottom:
         x = F.pad(x, (pad_left, pad_right, pad_top, pad_bottom), mode="constant", value=114.0 / 255.0)
 
-    return x.contiguous(), scale, pad_left, pad_top
+    return x.contiguous(), scale, pad_left, pad_top, rx1, ry1
 
 
 def gpu_decode_yolo11_batch(
@@ -92,17 +108,14 @@ def gpu_decode_yolo11_batch(
     iou_threshold: float,
     max_det: int,
     class_filter: Optional[torch.Tensor] = None,
+    roi_x1: int = 0,
+    roi_y1: int = 0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Decode raw YOLO11 Detect head output (B, 4+nc, N_anchors) on GPU into CSR NumPy arrays.
-
-    Performs confidence filtering, class filtering, single batched GPU NMS via
-    batch+class coordinate offset, un-letterboxing, and a SINGLE D2H transfer.
-    """
+    """Decode raw YOLO11 Detect head output (B, 4+nc, N_anchors) on GPU into CSR NumPy arrays."""
     if isinstance(pred, (tuple, list)):
         pred = pred[0]
 
     B = int(pred.shape[0])
-    # pred: (B, 4+nc, A) -> float32 for accurate box math & NMS
     p = pred.float()
     boxes_xywh = p[:, :4, :].transpose(1, 2)        # (B, A, 4)
     cls_scores = p[:, 4:, :].transpose(1, 2)        # (B, A, nc)
@@ -112,26 +125,25 @@ def gpu_decode_yolo11_batch(
     if class_filter is not None and class_filter.numel() > 0:
         keep_mask = keep_mask & torch.isin(cls_ids, class_filter)
 
-    nz = keep_mask.nonzero(as_tuple=False)          # (K, 2) -> [batch_idx, anchor_idx]
+    nz = keep_mask.nonzero(as_tuple=False)
     if nz.numel() == 0:
         return np.zeros(B + 1, dtype=np.int32), np.empty((0, 6), dtype=np.float32)
 
     b_idx = nz[:, 0]
     a_idx = nz[:, 1]
-    sel_xywh = boxes_xywh[b_idx, a_idx]             # (K, 4)
-    sel_scores = scores[b_idx, a_idx]               # (K,)
-    sel_cls = cls_ids[b_idx, a_idx]                 # (K,)
+    sel_xywh = boxes_xywh[b_idx, a_idx]
+    sel_scores = scores[b_idx, a_idx]
+    sel_cls = cls_ids[b_idx, a_idx]
 
-    # xywh -> xyxy in letterboxed coords
     half_w = sel_xywh[:, 2] * 0.5
     half_h = sel_xywh[:, 3] * 0.5
-    x1 = sel_xywh[:, 0] - half_w
-    y1 = sel_xywh[:, 1] - half_h
-    x2 = sel_xywh[:, 0] + half_w
-    y2 = sel_xywh[:, 1] + half_h
-    xyxy = torch.stack((x1, y1, x2, y2), dim=1)
+    xyxy = torch.stack(
+        (sel_xywh[:, 0] - half_w, sel_xywh[:, 1] - half_h,
+         sel_xywh[:, 0] + half_w, sel_xywh[:, 1] + half_h),
+        dim=1,
+    )
 
-    # Single batched class-aware GPU NMS using non-overlapping spatial offsets per (batch, class)
+    # Single batched class-aware GPU NMS
     max_wh = 7680.0
     offset = (b_idx * 100 + sel_cls).float() * max_wh
     keep = tv_nms(xyxy + offset[:, None], sel_scores, iou_threshold)
@@ -141,14 +153,13 @@ def gpu_decode_yolo11_batch(
     sel_scores = sel_scores[keep]
     sel_cls = sel_cls[keep]
 
-    # Un-letterbox back to original (src_w, src_h) coordinates
+    # Un-letterbox + remap ROI offset back into full original (src_w, src_h) coordinates
     inv_scale = 1.0 / scale
-    xyxy[:, 0] = ((xyxy[:, 0] - pad_left) * inv_scale).clamp_(0.0, float(src_w))
-    xyxy[:, 1] = ((xyxy[:, 1] - pad_top) * inv_scale).clamp_(0.0, float(src_h))
-    xyxy[:, 2] = ((xyxy[:, 2] - pad_left) * inv_scale).clamp_(0.0, float(src_w))
-    xyxy[:, 3] = ((xyxy[:, 3] - pad_top) * inv_scale).clamp_(0.0, float(src_h))
+    xyxy[:, 0] = ((xyxy[:, 0] - pad_left) * inv_scale + roi_x1).clamp_(0.0, float(src_w))
+    xyxy[:, 1] = ((xyxy[:, 1] - pad_top) * inv_scale + roi_y1).clamp_(0.0, float(src_h))
+    xyxy[:, 2] = ((xyxy[:, 2] - pad_left) * inv_scale + roi_x1).clamp_(0.0, float(src_w))
+    xyxy[:, 3] = ((xyxy[:, 3] - pad_top) * inv_scale + roi_y1).clamp_(0.0, float(src_h))
 
-    # Sort by batch_idx (stable preserves descending score order from tv_nms)
     order = torch.argsort(b_idx, stable=True)
     b_idx = b_idx[order]
     packed = torch.cat(
@@ -156,18 +167,15 @@ def gpu_decode_yolo11_batch(
         dim=1,
     )
 
-    # Single D2H copy
     b_cpu = b_idx.cpu().numpy()
     packed_cpu = packed.cpu().numpy().astype(np.float32, copy=False)
 
-    # Build CSR offsets (enforcing max_det per image)
     counts = np.bincount(b_cpu, minlength=B)
     if counts.max() <= max_det:
         offsets = np.zeros(B + 1, dtype=np.int32)
         np.cumsum(counts, out=offsets[1:])
         return offsets, np.ascontiguousarray(packed_cpu, dtype=np.float32)
 
-    # Rare path: cap per-image detections to max_det
     offsets = np.zeros(B + 1, dtype=np.int32)
     slices = []
     pos = 0
@@ -193,6 +201,11 @@ class BaseInferenceEngine(abc.ABC):
         *,
         imgsz: int = 640,
         half: bool = True,
+        precision: str = "fp16",
+        use_cuda_graph: bool = True,
+        roi: Optional[list[float]] = None,
+        calib_dir: str = "",
+        calib_images: int = 64,
         conf_threshold: float = 0.25,
         iou_threshold: float = 0.45,
         max_det: int = 100,
@@ -204,6 +217,11 @@ class BaseInferenceEngine(abc.ABC):
         self.model_path = model_path
         self.imgsz = imgsz
         self.half = half and torch.cuda.is_available()
+        self.precision = precision.lower() if torch.cuda.is_available() else "fp32"
+        self.use_cuda_graph = use_cuda_graph and torch.cuda.is_available()
+        self.roi = list(roi) if roi and len(roi) == 4 else [0.0, 0.0, 1.0, 1.0]
+        self.calib_dir = calib_dir
+        self.calib_images = max(8, int(calib_images))
         self.conf_threshold = conf_threshold
         self.iou_threshold = iou_threshold
         self.max_det = max_det
@@ -218,17 +236,17 @@ class BaseInferenceEngine(abc.ABC):
             if self.class_filter_list
             else None
         )
+        self.cuda_graph_active: bool = False
 
     @abc.abstractmethod
     def warmup(self, batch_size: int = 1) -> None:
-        """Warm up GPU kernels / cuDNN autotuner."""
+        """Warm up GPU kernels / cuDNN autotuner / CUDA Graph."""
 
     @abc.abstractmethod
     def infer_batch(self, batch_u8_cpu: torch.Tensor, count: int) -> BatchInferenceResult:
         """Run inference on batch_u8_cpu[:count] of shape (count, H, W, 3) BGR uint8."""
 
     def close(self) -> None:
-        """Release GPU resources if needed."""
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
@@ -237,9 +255,9 @@ class BaseInferenceEngine(abc.ABC):
             "backend": self.backend_name,
             "model_path": self.model_path,
             "imgsz": self.imgsz,
-            "half": self.half,
+            "precision": self.precision,
+            "cuda_graph_active": self.cuda_graph_active,
+            "roi": self.roi,
             "device": str(self.device),
             "max_batch": self.max_batch,
-            "conf_threshold": self.conf_threshold,
-            "iou_threshold": self.iou_threshold,
         }

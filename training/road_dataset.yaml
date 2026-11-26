@@ -1,0 +1,17 @@
+# YoLoEx 道路监控 6 类标准数据集配置模板
+# 推荐混合数据来源：
+#   1. 自采现场卡口/高空视频抽帧（经 training/auto_label.py + X-AnyLabeling 复核）
+#   2. 开源路侧数据集：DAIR-V2X-I / TUMTraf / UA-DETRAC / MIO-TCD
+
+path: ../datasets/road_v1
+train: images/train
+val: images/val
+test: images/test
+
+names:
+  0: car
+  1: truck
+  2: bus
+  3: motorcycle
+  4: bicycle
+  5: person

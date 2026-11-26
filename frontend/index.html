@@ -155,6 +155,13 @@
       </select>
     </div>
     <div class="ctrl-group">
+      <label>精度</label>
+      <select id="selPrecision">
+        <option value="fp16">FP16</option>
+        <option value="int8">INT8 (ModelOpt)</option>
+      </select>
+    </div>
+    <div class="ctrl-group">
       <label>imgsz</label>
       <select id="selImgsz">
         <option value="640">640 (高精度)</option>
@@ -169,6 +176,22 @@
         <option value="16">16 路</option>
         <option value="30" selected>30 路</option>
         <option value="45">45 路</option>
+        <option value="60">60 路</option>
+      </select>
+    </div>
+    <div class="ctrl-group">
+      <label>检测步长</label>
+      <select id="selStride">
+        <option value="1">1 (逐帧检测)</option>
+        <option value="2">2 (隔帧+卡尔曼预测)</option>
+        <option value="3">3 (每3帧+卡尔曼预测)</option>
+      </select>
+    </div>
+    <div class="ctrl-group">
+      <label>道路 ROI</label>
+      <select id="selRoi">
+        <option value="full">全图 [0,0,1,1]</option>
+        <option value="road">道路裁剪 [0.15,0,0.90,1]</option>
       </select>
     </div>
     <div class="ctrl-group">
@@ -379,9 +402,12 @@
 
       if (!controlsSynced) {
         document.getElementById("selBackend").value = m.backend;
+        document.getElementById("selPrecision").value = m.precision || "fp16";
         document.getElementById("selModel").value = m.model_name;
         document.getElementById("selImgsz").value = String(m.imgsz);
         document.getElementById("selStreams").value = String(m.num_streams);
+        document.getElementById("selStride").value = String(m.detect_stride || 1);
+        document.getElementById("selRoi").value = (m.roi && m.roi[0] > 0.01) ? "road" : "full";
         document.getElementById("selNative").value = String(m.use_native);
         controlsSynced = true;
       }
@@ -391,7 +417,8 @@
       nb.textContent = m.use_native ? `C++20 Native (${m.native_compiler})` : "Python Fallback";
       nb.className = "badge " + (m.use_native ? "ok" : "");
       const tb = document.getElementById("trtBadge");
-      tb.textContent = m.trt_available ? `TensorRT ${m.trt_version}` : "TensorRT 未安装";
+      const cgTag = m.cuda_graph_active ? " + CUDA Graph" : "";
+      tb.textContent = m.trt_available ? `TRT ${m.trt_version} ${(m.precision||'fp16').toUpperCase()}${cgTag}` : "TensorRT 未安装";
       tb.className = "badge " + (m.trt_available ? "ok" : "");
 
       document.getElementById("kTotalFps").textContent = `${m.total_fps.toFixed(1)}`;
@@ -461,8 +488,13 @@
         ? "切换至 TensorRT（首次构建 .engine 需 20~60 秒，构建后会永久缓存）..."
         : "正在重载推理管线...";
       try {
+        const roiVal = document.getElementById("selRoi").value === "road" ? [0.15, 0.0, 0.90, 1.0] : [0.0, 0.0, 1.0, 1.0];
         const body = {
           backend,
+          precision: document.getElementById("selPrecision").value,
+          use_cuda_graph: true,
+          detect_stride: parseInt(document.getElementById("selStride").value, 10),
+          roi: roiVal,
           model_path: document.getElementById("selModel").value,
           imgsz: parseInt(document.getElementById("selImgsz").value, 10),
           num_streams: parseInt(document.getElementById("selStreams").value, 10),

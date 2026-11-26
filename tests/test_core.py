@@ -206,3 +206,78 @@ def test_tensorrt_accuracy_matches_ultralytics():
     iou = _box_iou_matrix(ref_res.flat_dets[:, :4], trt_res.flat_dets[:, :4])
     mean_iou = float(iou.max(axis=1).mean())
     assert mean_iou > 0.94, f"TensorRTEngine diverged from Ultralytics baseline: mean IoU={mean_iou:.4f}"
+
+
+def test_native_kalman_predict_only_and_strided_batch():
+    """Verify C++20 predict_only() smoothly advances tracks on skipped detection frames."""
+    engine, is_native = create_stream_engine(use_native=True, max_streams=2, frame_w=640, frame_h=480)
+    assert is_native
+
+    ts = 10.0
+    x, y = 120.0, 150.0
+    tid_ref = None
+    for step in range(12):
+        ts += 1.0 / 30.0
+        x += 5.0
+        y += 3.0
+        slots = np.array([0], dtype=np.int32)
+        timestamps = np.array([ts], dtype=np.float64)
+        if step >= 3 and (step % 2 == 1):
+            # Predict-only step (no GPU detection!)
+            offsets = np.array([0, 0], dtype=np.int32)
+            dets = np.empty((0, 6), dtype=np.float32)
+            flags = np.array([1], dtype=np.uint8)
+        else:
+            offsets = np.array([0, 1], dtype=np.int32)
+            dets = np.array([[x, y, x + 60.0, y + 40.0, 0.90, 2.0]], dtype=np.float32)
+            flags = np.array([0], dtype=np.uint8)
+
+        out_off, items_f32, items_i32, _ = engine.process_batch_with_flags(slots, timestamps, offsets, dets, flags)
+        assert len(items_i32) == 1
+        if step == 0:
+            tid_ref = int(items_i32[0, 0])
+        else:
+            assert int(items_i32[0, 0]) == tid_ref
+            # Predicted box should stay close to true moving position
+            assert abs(float(items_f32[0, 0]) - x) < 12.0
+
+
+def test_gpu_roi_crop_preserves_full_frame_coordinates():
+    """Verify GPU ROI cropping remaps detection boxes accurately back to full 640x480 coordinates."""
+    model_path = str(BASE_DIR / "models" / "yolo11n.pt")
+    pool = SyntheticTrafficPool(num_streams=1, width=640, height=480, vehicles_per_stream=5)
+    frame = np.empty((480, 640, 3), dtype=np.uint8)
+    pool._render_frame(0, 0.05, frame)
+    batch = torch.from_numpy(frame[None, ...].copy())
+
+    full_eng = PyTorchFastEngine(model_path, imgsz=640, roi=[0.0, 0.0, 1.0, 1.0], max_batch=1)
+    roi_eng = PyTorchFastEngine(model_path, imgsz=640, roi=[0.12, 0.0, 0.92, 1.0], max_batch=1)
+
+    r_full = full_eng.infer_batch(batch, 1)
+    r_roi = roi_eng.infer_batch(batch, 1)
+    assert len(r_roi.flat_dets) >= 2
+    iou = _box_iou_matrix(r_roi.flat_dets[:, :4], r_full.flat_dets[:, :4])
+    assert float(iou.max(axis=1).mean()) > 0.85
+
+
+def test_training_nwd_and_cwd_losses():
+    """Verify NWD small-object loss and CWD distillation loss produce finite gradients."""
+    from training.nwd_loss import bbox_nwd
+    from training.train_road import ChannelWiseKDLoss
+
+    pred = torch.tensor([[10.0, 10.0, 24.0, 22.0], [100.0, 100.0, 180.0, 160.0]], requires_grad=True)
+    target = torch.tensor([[11.0, 10.5, 25.0, 22.5], [100.0, 100.0, 180.0, 160.0]])
+    sim = bbox_nwd(pred, target, constant=12.8)
+    assert sim[1].item() > 0.999
+    assert 0.8 < sim[0].item() < 1.0
+    loss = (1.0 - sim).mean()
+    loss.backward()
+    assert pred.grad is not None and torch.isfinite(pred.grad).all()
+
+    cwd = ChannelWiseKDLoss(temperature=4.0)
+    s_feat = torch.randn(2, 64, 20, 20, requires_grad=True)
+    t_feat = torch.randn(2, 128, 20, 20)
+    kd = cwd(s_feat, t_feat)
+    kd.backward()
+    assert torch.isfinite(kd) and s_feat.grad is not None
+

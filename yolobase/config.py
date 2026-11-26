@@ -19,10 +19,20 @@ class ServerConfig(BaseModel):
 
 
 class InferenceConfig(BaseModel):
-    backend: str = "pytorch_fast"  # "pytorch_fast" | "tensorrt" | "ultralytics"
+    backend: str = "tensorrt"  # "pytorch_fast" | "tensorrt" | "ultralytics"
     model_path: str = "models/yolo11n.pt"
     imgsz: int = 640
     half: bool = True
+    # Precision for TensorRT: "fp16" | "int8" | "fp32"
+    precision: str = "fp16"
+    use_cuda_graph: bool = True
+    # Detect every K frames per stream; intermediate frames use C++20 Kalman predict_only()
+    detect_stride: int = 1
+    # Optional normalized road ROI [x1, y1, x2, y2] in [0, 1] cropped on GPU before resize
+    roi: list[float] = Field(default_factory=lambda: [0.0, 0.0, 1.0, 1.0])
+    # Optional folder of calibration images for TensorRT INT8 PTQ (falls back to synthetic traffic)
+    calib_dir: str = ""
+    calib_images: int = 64
     conf_threshold: float = 0.25
     iou_threshold: float = 0.45
     max_det: int = 100

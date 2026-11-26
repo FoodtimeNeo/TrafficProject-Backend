@@ -56,6 +56,8 @@ public:
                       float match_thresh = 0.80f);
 
     std::vector<TrackOutput> update(const DetBox* dets, int n_dets);
+    // Advance Kalman filter by 1 frame without new detections (for detect-every-K-frames interleaving).
+    std::vector<TrackOutput> predict_only();
     void reset();
 
     int frame_id() const { return frame_id_; }

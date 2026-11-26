@@ -11,4 +11,5 @@ pybind11>=2.12.0
 onnx>=1.16.0
 # Optional (recommended for maximum GPU throughput on NVIDIA GPUs):
 tensorrt>=10.0.0
+nvidia-modelopt[onnx]>=0.44
 pytest>=8.0.0

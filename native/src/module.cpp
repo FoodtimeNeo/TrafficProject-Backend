@@ -94,12 +94,23 @@ public:
         py::array_t<double, py::array::c_style | py::array::forcecast> timestamps,
         py::array_t<int32_t, py::array::c_style | py::array::forcecast> det_offsets,
         py::array_t<float, py::array::c_style | py::array::forcecast> flat_dets) {
+        py::array_t<uint8_t> empty_flags(0);
+        return process_batch_with_flags(slot_indices, timestamps, det_offsets, flat_dets, empty_flags);
+    }
+
+    py::tuple process_batch_with_flags(
+        py::array_t<int32_t, py::array::c_style | py::array::forcecast> slot_indices,
+        py::array_t<double, py::array::c_style | py::array::forcecast> timestamps,
+        py::array_t<int32_t, py::array::c_style | py::array::forcecast> det_offsets,
+        py::array_t<float, py::array::c_style | py::array::forcecast> flat_dets,
+        py::array_t<uint8_t, py::array::c_style | py::array::forcecast> predict_only_flags) {
 
         // Acquire all raw pointers BEFORE releasing GIL!
         auto slots_buf = slot_indices.request();
         auto ts_buf = timestamps.request();
         auto off_buf = det_offsets.request();
         auto det_buf = flat_dets.request();
+        auto flg_buf = predict_only_flags.request();
 
         const int B = static_cast<int>(slots_buf.shape[0]);
         if (ts_buf.shape[0] != B || off_buf.shape[0] != B + 1) {
@@ -108,6 +119,8 @@ public:
         if (det_buf.ndim != 2 || det_buf.shape[1] != 6) {
             throw std::invalid_argument("flat_dets must have shape (N, 6)");
         }
+        const bool has_flags = (flg_buf.size == B);
+        const uint8_t* flg_ptr = has_flags ? static_cast<const uint8_t*>(flg_buf.ptr) : nullptr;
 
         const int32_t* slots_ptr = static_cast<const int32_t*>(slots_buf.ptr);
         const double* ts_ptr = static_cast<const double*>(ts_buf.ptr);
@@ -117,7 +130,7 @@ public:
 
         std::vector<int32_t> out_offsets(static_cast<size_t>(B) + 1, 0);
         std::vector<KinematicItem> all_items;
-        all_items.reserve(static_cast<size_t>(total_in));
+        all_items.reserve(static_cast<size_t>(total_in) + static_cast<size_t>(B) * 8);
         std::vector<TrafficSummary> summaries(static_cast<size_t>(B));
 
         {
@@ -131,17 +144,22 @@ public:
                     out_offsets[b + 1] = static_cast<int32_t>(all_items.size());
                     continue;
                 }
-                int start = std::clamp(off_ptr[b], 0, total_in);
-                int end = std::clamp(off_ptr[b + 1], start, total_in);
-                int cnt = end - start;
+                std::vector<TrackOutput> tracked;
+                if (has_flags && flg_ptr[b] != 0) {
+                    tracked = trackers_[slot].predict_only();
+                } else {
+                    int start = std::clamp(off_ptr[b], 0, total_in);
+                    int end = std::clamp(off_ptr[b + 1], start, total_in);
+                    int cnt = end - start;
 
-                det_boxes.resize(static_cast<size_t>(cnt));
-                for (int i = 0; i < cnt; ++i) {
-                    const float* row = det_ptr + static_cast<size_t>(start + i) * 6;
-                    det_boxes[i] = {row[0], row[1], row[2], row[3], row[4], static_cast<int32_t>(row[5])};
+                    det_boxes.resize(static_cast<size_t>(cnt));
+                    for (int i = 0; i < cnt; ++i) {
+                        const float* row = det_ptr + static_cast<size_t>(start + i) * 6;
+                        det_boxes[i] = {row[0], row[1], row[2], row[3], row[4], static_cast<int32_t>(row[5])};
+                    }
+                    tracked = trackers_[slot].update(det_boxes.data(), cnt);
                 }
 
-                auto tracked = trackers_[slot].update(det_boxes.data(), cnt);
                 summaries[b] = kinematics_[slot].update(tracked, ts_ptr[b], cam_items);
                 all_items.insert(all_items.end(), cam_items.begin(), cam_items.end());
                 out_offsets[b + 1] = static_cast<int32_t>(all_items.size());
@@ -320,6 +338,27 @@ PYBIND11_MODULE(yolobase_native, m) {
                  return res;
              },
              py::arg("dets"))
+        .def("predict_only",
+             [](NativeByteTracker& self) {
+                 std::vector<TrackOutput> out;
+                 {
+                     py::gil_scoped_release release;
+                     out = self.predict_only();
+                 }
+                 py::ssize_t k = static_cast<py::ssize_t>(out.size());
+                 py::array_t<float> res({k, static_cast<py::ssize_t>(7)});
+                 float* dst = res.mutable_data();
+                 for (py::ssize_t i = 0; i < k; ++i) {
+                     dst[i * 7 + 0] = static_cast<float>(out[i].track_id);
+                     dst[i * 7 + 1] = out[i].x1;
+                     dst[i * 7 + 2] = out[i].y1;
+                     dst[i * 7 + 3] = out[i].x2;
+                     dst[i * 7 + 4] = out[i].y2;
+                     dst[i * 7 + 5] = out[i].score;
+                     dst[i * 7 + 6] = static_cast<float>(out[i].class_id);
+                 }
+                 return res;
+             })
         .def("reset", &NativeByteTracker::reset)
         .def_property_readonly("frame_id", &NativeByteTracker::frame_id)
         .def_property_readonly("total_ids_issued", &NativeByteTracker::total_ids_issued);
@@ -343,6 +382,10 @@ PYBIND11_MODULE(yolobase_native, m) {
         .def("process_batch", &NativeStreamEngine::process_batch,
              py::arg("slot_indices"), py::arg("timestamps"),
              py::arg("det_offsets"), py::arg("flat_dets"))
+        .def("process_batch_with_flags", &NativeStreamEngine::process_batch_with_flags,
+             py::arg("slot_indices"), py::arg("timestamps"),
+             py::arg("det_offsets"), py::arg("flat_dets"),
+             py::arg("predict_only_flags"))
         .def("set_bev_matrix", &NativeStreamEngine::set_bev_matrix)
         .def("set_vp_y", &NativeStreamEngine::set_vp_y)
         .def("reset_stream", &NativeStreamEngine::reset_stream)

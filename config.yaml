@@ -11,6 +11,16 @@ inference:
   model_path: "models/yolo11n.pt"
   imgsz: 640
   half: true
+  # TensorRT precision: "fp16" | "int8" | "fp32"
+  precision: "fp16"
+  # Capture static full-batch TensorRT execution into a CUDA Graph for minimal launch overhead
+  use_cuda_graph: true
+  # Detect every K frames per stream; intermediate frames advance via C++20 Kalman predict_only()
+  detect_stride: 1
+  # Optional normalized road ROI [x1, y1, x2, y2] (0..1) cropped directly on GPU
+  roi: [0.0, 0.0, 1.0, 1.0]
+  calib_dir: ""
+  calib_images: 64
   conf_threshold: 0.25
   iou_threshold: 0.45
   max_det: 100

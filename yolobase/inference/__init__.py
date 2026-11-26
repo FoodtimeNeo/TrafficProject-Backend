@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from yolobase.inference.base import BaseInferenceEngine, BatchInferenceResult
 from yolobase.inference.pytorch_fast import PyTorchFastEngine
-from yolobase.inference.tensorrt_engine import TRT_AVAILABLE, TRT_VERSION, TensorRTEngine
+from yolobase.inference.tensorrt_engine import MODELOPT_AVAILABLE, TRT_AVAILABLE, TRT_VERSION, TensorRTEngine
 from yolobase.inference.ultralytics_engine import UltralyticsEngine
 
 
@@ -27,5 +27,6 @@ __all__ = [
     "UltralyticsEngine",
     "TRT_AVAILABLE",
     "TRT_VERSION",
+    "MODELOPT_AVAILABLE",
     "create_inference_engine",
 ]

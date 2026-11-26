@@ -72,13 +72,14 @@ class PyTorchFastEngine(BaseInferenceEngine):
             )
 
         t0 = time.perf_counter()
-        x, scale, pad_left, pad_top = gpu_preprocess_batch(
+        x, scale, pad_left, pad_top, rx1, ry1 = gpu_preprocess_batch(
             batch_u8_cpu,
             count,
             device=self.device,
             half=self.half,
             imgsz=self.imgsz,
             stride=self._stride,
+            roi=self.roi,
         )
         t1 = time.perf_counter()
 
@@ -98,6 +99,8 @@ class PyTorchFastEngine(BaseInferenceEngine):
             iou_threshold=self.iou_threshold,
             max_det=self.max_det,
             class_filter=self._class_filter_tensor,
+            roi_x1=rx1,
+            roi_y1=ry1,
         )
         t3 = time.perf_counter()
 

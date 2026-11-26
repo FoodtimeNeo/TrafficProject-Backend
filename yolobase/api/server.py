@@ -30,6 +30,10 @@ def get_pipeline() -> YoloPipeline:
 
 class ReconfigureRequest(BaseModel):
     backend: Optional[str] = None
+    precision: Optional[str] = None
+    use_cuda_graph: Optional[bool] = None
+    detect_stride: Optional[int] = None
+    roi: Optional[list[float]] = None
     model_path: Optional[str] = None
     imgsz: Optional[int] = None
     batch_size: Optional[int] = None

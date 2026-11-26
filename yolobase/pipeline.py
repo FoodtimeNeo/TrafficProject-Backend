@@ -1,12 +1,11 @@
 """Core zero-deadlock multi-stream YOLO pipeline orchestrator.
 
-Key architectural guarantees (fixing every bottleneck found in SummerProject2026):
-  1. Strict separation of Ingest -> NativeFrameHub -> GPU Inference -> C++ ByteTrack/Kinematics -> Plugins.
-  2. ZERO coupling between batch collection and downstream post-processing (no inflight stall!).
-  3. Pre-allocated Pinned Memory batch tensor filled directly by C++ NativeFrameHub (zero allocation).
-  4. Single GIL-released C++ batch call handles ByteTrack + Kinematics for all 30 streams (< 1.5ms/batch),
-     eliminating 60-thread Python GIL thrashing.
-  5. On-demand JPEG preview encoding only for streams actively viewed in the browser.
+Supports:
+  - TensorRT FP16 / INT8 (ModelOpt Q/DQ) + CUDA Graph + GPU ROI cropping
+  - PyTorchFast GPU preprocessing & Ultralytics accuracy reference
+  - Staggered Detect-Every-K-Frames + C++20 Kalman predict_only() interleaving for 60-100+ streams
+  - Pre-allocated Pinned Memory batch tensors + single GIL-released C++20 ByteTrack/Kinematics pass
+  - On-demand JPEG preview encoding only for actively viewed streams
 """
 
 from __future__ import annotations
@@ -15,7 +14,7 @@ import logging
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
 import cv2
@@ -23,9 +22,15 @@ import numpy as np
 import torch
 
 from yolobase.config import AppConfig
-from yolobase.inference import BaseInferenceEngine, TRT_AVAILABLE, TRT_VERSION, create_inference_engine
+from yolobase.inference import (
+    MODELOPT_AVAILABLE,
+    TRT_AVAILABLE,
+    TRT_VERSION,
+    BaseInferenceEngine,
+    create_inference_engine,
+)
 from yolobase.ingest import BaseFrameSource, OpenCVStreamSource, SyntheticTrafficPool
-from yolobase.native import NATIVE_AVAILABLE, NATIVE_COMPILER, create_frame_hub, create_stream_engine
+from yolobase.native import NATIVE_COMPILER, create_frame_hub, create_stream_engine
 from yolobase.plugins import BasePlugin, StreamFrameResult, TrackedObject, TrafficAnalyticsPlugin
 
 logger = logging.getLogger(__name__)
@@ -37,14 +42,20 @@ class PipelineMetrics:
     backend: str = ""
     model_name: str = ""
     imgsz: int = 640
+    precision: str = "fp16"
+    cuda_graph_active: bool = False
+    detect_stride: int = 1
+    roi: list[float] = field(default_factory=lambda: [0.0, 0.0, 1.0, 1.0])
     use_native: bool = True
     native_compiler: str = NATIVE_COMPILER
     trt_available: bool = TRT_AVAILABLE
     trt_version: str = TRT_VERSION
+    modelopt_available: bool = MODELOPT_AVAILABLE
     num_streams: int = 0
     batch_size: int = 30
     total_fps: float = 0.0
     per_stream_fps: float = 0.0
+    gpu_detect_fps: float = 0.0
     batches_per_sec: float = 0.0
     avg_batch_fill: float = 0.0
     pack_ms: float = 0.0
@@ -82,14 +93,15 @@ class YoloPipeline:
         self._stream_engine: Any = None
         self._engine_is_native: bool = False
         self._gpu_engine: Optional[BaseInferenceEngine] = None
-        self._pinned_batch: Optional[torch.Tensor] = None
+        self._pinned_pack: Optional[torch.Tensor] = None
+        self._pinned_detect: Optional[torch.Tensor] = None
 
         self._sim_pool: Optional[SyntheticTrafficPool] = None
         self._custom_sources: list[BaseFrameSource] = []
         self._stream_ids: list[str] = []
         self._stream_id_to_slot: dict[str, int] = {}
+        self._slot_tick: list[int] = []
 
-        # Per-stream rolling FPS and telemetry
         self._metrics_lock = threading.Lock()
         self._stream_frame_counts: list[int] = []
         self._stream_fps: list[float] = []
@@ -100,7 +112,6 @@ class YoloPipeline:
         self._stream_flow: list[float] = []
         self._fps_win_start = time.perf_counter()
 
-        # Rolling stage timings (last 30 batches)
         self._hist_pack = deque(maxlen=30)
         self._hist_pre = deque(maxlen=30)
         self._hist_fwd = deque(maxlen=30)
@@ -110,14 +121,15 @@ class YoloPipeline:
         self._hist_cycle = deque(maxlen=30)
         self._hist_bs = deque(maxlen=30)
         self._win_total_frames = 0
+        self._win_gpu_frames = 0
         self._win_batches = 0
         self._lifetime_frames = 0
         self._lifetime_dets = 0
         self._cached_total_fps = 0.0
+        self._cached_gpu_fps = 0.0
         self._cached_batches_sec = 0.0
         self._fps_history: deque[dict[str, float]] = deque(maxlen=60)
 
-        # Latest encoded preview cache per slot (on-demand!)
         self._preview_cache_lock = threading.Lock()
         self._preview_cache: dict[int, tuple[int, float, bytes]] = {}
 
@@ -141,9 +153,11 @@ class YoloPipeline:
             cfg = self.config
             n_streams = max(1, cfg.ingest.num_streams)
             w, h = cfg.ingest.width, cfg.ingest.height
-            bs = max(1, min(cfg.inference.batch_size, n_streams))
+            detect_stride = max(1, int(cfg.inference.detect_stride))
+            # Pack up to all streams per cycle; GPU batch size scales by 1/detect_stride when strided
+            pack_cap = max(1, min(cfg.inference.batch_size, n_streams))
+            gpu_max_batch = max(1, (pack_cap + detect_stride - 1) // detect_stride) if detect_stride > 1 else pack_cap
 
-            # 1. Native (MSVC C++20) or Python fallback FrameHub & StreamEngine
             self._hub, self._hub_is_native = create_frame_hub(
                 n_streams, h, w, 3, use_native=cfg.native.enabled
             )
@@ -164,33 +178,43 @@ class YoloPipeline:
                 zone_margin=cfg.analytics.zone_margin,
             )
 
-            # 2. Pre-allocated Pinned Memory batch tensor (zero per-batch allocation!)
             use_pin = torch.cuda.is_available()
-            self._pinned_batch = torch.empty((bs, h, w, 3), dtype=torch.uint8, pin_memory=use_pin)
+            self._pinned_pack = torch.empty((pack_cap, h, w, 3), dtype=torch.uint8, pin_memory=use_pin)
+            self._pinned_detect = (
+                self._pinned_pack
+                if detect_stride == 1
+                else torch.empty((pack_cap, h, w, 3), dtype=torch.uint8, pin_memory=use_pin)
+            )
 
-            # 3. GPU Inference Engine
             model_path = str(cfg.resolve_path(cfg.inference.model_path))
             cache_dir = str(cfg.resolve_path(cfg.inference.engine_cache_dir))
+            calib_dir = str(cfg.resolve_path(cfg.inference.calib_dir)) if cfg.inference.calib_dir else ""
             self._gpu_engine = create_inference_engine(
                 cfg.inference.backend,
                 model_path,
                 cache_dir=cache_dir,
                 imgsz=cfg.inference.imgsz,
                 half=cfg.inference.half,
+                precision=cfg.inference.precision,
+                use_cuda_graph=cfg.inference.use_cuda_graph,
+                roi=cfg.inference.roi,
+                calib_dir=calib_dir,
+                calib_images=cfg.inference.calib_images,
                 conf_threshold=cfg.inference.conf_threshold,
                 iou_threshold=cfg.inference.iou_threshold,
                 max_det=cfg.inference.max_det,
-                max_batch=bs,
+                max_batch=gpu_max_batch if detect_stride == 1 else pack_cap,
                 frame_h=h,
                 frame_w=w,
                 class_filter=cfg.inference.class_filter,
             )
-            self._gpu_engine.warmup(batch_size=bs)
+            self._gpu_engine.warmup(batch_size=gpu_max_batch)
 
-            # 4. Initialize ingest sources
             self._init_sources(n_streams, w, h, cfg.ingest.fps)
 
-            # Reset counters
+            # Stagger per-slot detection phase so every cycle evenly splits GPU work across 1/detect_stride
+            self._slot_tick = [i % detect_stride for i in range(n_streams)]
+
             with self._metrics_lock:
                 self._stream_frame_counts = [0] * n_streams
                 self._stream_fps = [0.0] * n_streams
@@ -201,10 +225,12 @@ class YoloPipeline:
                 self._stream_flow = [0.0] * n_streams
                 self._fps_win_start = time.perf_counter()
                 self._win_total_frames = 0
+                self._win_gpu_frames = 0
                 self._win_batches = 0
                 self._lifetime_frames = 0
                 self._lifetime_dets = 0
                 self._cached_total_fps = 0.0
+                self._cached_gpu_fps = 0.0
                 self._cached_batches_sec = 0.0
                 self._fps_history.clear()
                 for dq in (self._hist_pack, self._hist_pre, self._hist_fwd, self._hist_nms,
@@ -220,16 +246,15 @@ class YoloPipeline:
             )
             self._infer_thread.start()
 
-            # Start sources last so inference loop is already listening
             if self._sim_pool is not None:
                 self._sim_pool.start(self._on_frame)
             for src in self._custom_sources:
                 src.start(self._on_frame)
 
             logger.info(
-                "YoloPipeline started: streams=%d, batch=%d, backend=%s, model=%s, imgsz=%d, native=%s(%s)",
-                n_streams, bs, cfg.inference.backend, model_path, cfg.inference.imgsz,
-                self._engine_is_native, NATIVE_COMPILER,
+                "YoloPipeline started: streams=%d, pack=%d, stride=%d, backend=%s(%s), cuda_graph=%s, roi=%s",
+                n_streams, pack_cap, detect_stride, cfg.inference.backend, self._gpu_engine.precision,
+                self._gpu_engine.cuda_graph_active, cfg.inference.roi,
             )
 
     def stop(self) -> None:
@@ -260,11 +285,12 @@ class YoloPipeline:
             if self._gpu_engine is not None:
                 self._gpu_engine.close()
                 self._gpu_engine = None
-            self._pinned_batch = None
+            self._pinned_pack = None
+            self._pinned_detect = None
             logger.info("YoloPipeline stopped")
 
     def reconfigure(self, updates: dict[str, Any]) -> dict[str, Any]:
-        """Hot-reconfigure inference backend, model, imgsz, stream count, or native toggle."""
+        """Hot-reconfigure backend, precision, CUDA Graph, ROI, detect_stride, model, or streams."""
         with self._lifecycle_lock:
             was_running = self._running
             if was_running:
@@ -276,6 +302,15 @@ class YoloPipeline:
 
             if "backend" in updates and updates["backend"]:
                 inf.backend = str(updates["backend"])
+            if "precision" in updates and updates["precision"]:
+                inf.precision = str(updates["precision"]).lower()
+                inf.half = inf.precision in ("fp16", "int8")
+            if "use_cuda_graph" in updates and updates["use_cuda_graph"] is not None:
+                inf.use_cuda_graph = bool(updates["use_cuda_graph"])
+            if "detect_stride" in updates and updates["detect_stride"] is not None:
+                inf.detect_stride = max(1, min(5, int(updates["detect_stride"])))
+            if "roi" in updates and isinstance(updates["roi"], list) and len(updates["roi"]) == 4:
+                inf.roi = [float(v) for v in updates["roi"]]
             if "model_path" in updates and updates["model_path"]:
                 inf.model_path = str(updates["model_path"])
             if "imgsz" in updates and updates["imgsz"]:
@@ -287,13 +322,12 @@ class YoloPipeline:
             if "conf_threshold" in updates and updates["conf_threshold"] is not None:
                 inf.conf_threshold = float(updates["conf_threshold"])
             if "num_streams" in updates and updates["num_streams"]:
-                ing.num_streams = max(1, min(60, int(updates["num_streams"])))
+                ing.num_streams = max(1, min(90, int(updates["num_streams"])))
             if "source_fps" in updates and updates["source_fps"]:
                 ing.fps = max(1, min(60, int(updates["source_fps"])))
             if "use_native" in updates and updates["use_native"] is not None:
                 nat.enabled = bool(updates["use_native"])
 
-            # Keep batch_size sane relative to num_streams
             if inf.batch_size > ing.num_streams:
                 inf.batch_size = ing.num_streams
 
@@ -325,13 +359,14 @@ class YoloPipeline:
                 self._stream_ids.append(spec.id)
                 self._stream_id_to_slot[spec.id] = idx
         else:
+            render_workers = min(8, max(2, n_streams // 8))
             self._sim_pool = SyntheticTrafficPool(
                 num_streams=n_streams,
                 width=w,
                 height=h,
                 target_fps=fps,
                 vehicles_per_stream=5,
-                render_workers=min(4, n_streams),
+                render_workers=render_workers,
             )
             for src in self._sim_pool.sources:
                 self._stream_ids.append(src.stream_id)
@@ -346,13 +381,14 @@ class YoloPipeline:
 
     def _inference_loop(self) -> None:
         cfg = self.config
-        max_batch = int(self._pinned_batch.shape[0])
+        pack_cap = int(self._pinned_pack.shape[0])
         collect_s = max(0.0, cfg.inference.batch_collect_ms / 1000.0)
-        batch_np = self._pinned_batch.numpy()
+        detect_stride = max(1, int(cfg.inference.detect_stride))
+        pack_np = self._pinned_pack.numpy()
+        detect_np = self._pinned_detect.numpy()
         class_names = self._gpu_engine.class_names
 
         while self._running:
-            # Wait briefly until at least 1 stream has a new frame
             if self._hub.ready_count() == 0:
                 self._frame_signal.wait(timeout=0.005)
                 self._frame_signal.clear()
@@ -361,10 +397,9 @@ class YoloPipeline:
                 if self._hub.ready_count() == 0:
                     continue
 
-            # Short bounded collect window (never waits on downstream post-processing!)
-            if collect_s > 0.0 and self._hub.ready_count() < max_batch:
+            if collect_s > 0.0 and self._hub.ready_count() < pack_cap:
                 deadline = time.perf_counter() + collect_s
-                while self._running and self._hub.ready_count() < max_batch:
+                while self._running and self._hub.ready_count() < pack_cap:
                     rem = deadline - time.perf_counter()
                     if rem <= 0.0:
                         break
@@ -375,31 +410,87 @@ class YoloPipeline:
 
             t_cycle0 = time.perf_counter()
 
-            # Stage 1: C++ pack_batch directly into Pinned Memory (releases GIL!)
-            count, slots, fids, timestamps = self._hub.pack_batch(batch_np, max_batch, True)
+            # Stage 1: C++ pack_batch directly into Pinned Memory
+            count, slots, fids, timestamps = self._hub.pack_batch(pack_np, pack_cap, True)
             if count == 0:
                 continue
             t_pack1 = time.perf_counter()
 
-            # Stage 2: GPU Inference (H2D + GPU LetterBox + Forward + GPU NMS)
-            try:
-                inf_res = self._gpu_engine.infer_batch(self._pinned_batch, count)
-            except Exception:
-                logger.exception("GPU batch inference failed")
-                continue
+            # Stage 2: GPU Inference (full batch or staggered detect_stride subset)
+            if detect_stride == 1:
+                predict_flags = None
+                gpu_count = count
+                try:
+                    inf_res = self._gpu_engine.infer_batch(self._pinned_pack, count)
+                except Exception:
+                    logger.exception("GPU batch inference failed")
+                    continue
+                full_offsets = inf_res.det_offsets
+                full_dets = inf_res.flat_dets
+            else:
+                predict_flags = np.zeros(count, dtype=np.uint8)
+                det_batch_indices: list[int] = []
+                for b in range(count):
+                    slot = int(slots[b])
+                    tick = self._slot_tick[slot]
+                    self._slot_tick[slot] = tick + 1
+                    # Always detect first 2 frames so ByteTrack initializes immediately
+                    if tick >= 2 and (tick % detect_stride) != 0:
+                        predict_flags[b] = 1
+                    else:
+                        det_batch_indices.append(b)
 
-            # Stage 3: C++20 ByteTrack + Kinematics for the whole batch in ONE GIL release!
+                gpu_count = len(det_batch_indices)
+                if gpu_count > 0:
+                    for out_i, src_b in enumerate(det_batch_indices):
+                        detect_np[out_i] = pack_np[src_b]
+                    try:
+                        inf_res = self._gpu_engine.infer_batch(self._pinned_detect, gpu_count)
+                    except Exception:
+                        logger.exception("GPU strided batch inference failed")
+                        continue
+                    # Expand CSR offsets back to full packed batch length (predict-only entries have 0 dets)
+                    full_offsets = np.zeros(count + 1, dtype=np.int32)
+                    det_cursor = 0
+                    det_pos = 0
+                    det_idx_set = set(det_batch_indices)
+                    for b in range(count):
+                        if b in det_idx_set:
+                            n_d = int(inf_res.det_offsets[det_cursor + 1] - inf_res.det_offsets[det_cursor])
+                            det_pos += n_d
+                            det_cursor += 1
+                        full_offsets[b + 1] = det_pos
+                    full_dets = inf_res.flat_dets
+                else:
+                    from yolobase.inference.base import BatchInferenceResult
+
+                    inf_res = BatchInferenceResult(
+                        det_offsets=np.zeros(1, dtype=np.int32),
+                        flat_dets=np.empty((0, 6), dtype=np.float32),
+                        preprocess_ms=0.0,
+                        forward_ms=0.0,
+                        nms_ms=0.0,
+                    )
+                    full_offsets = np.zeros(count + 1, dtype=np.int32)
+                    full_dets = inf_res.flat_dets
+
+            # Stage 3: C++20 ByteTrack (update + Kalman predict_only) + Kinematics in ONE GIL release!
             t_trk0 = time.perf_counter()
-            out_offsets, items_f32, items_i32, summaries = self._stream_engine.process_batch(
-                slots, timestamps, inf_res.det_offsets, inf_res.flat_dets
-            )
+            if predict_flags is None:
+                out_offsets, items_f32, items_i32, summaries = self._stream_engine.process_batch(
+                    slots, timestamps, full_offsets, full_dets
+                )
+            else:
+                out_offsets, items_f32, items_i32, summaries = self._stream_engine.process_batch_with_flags(
+                    slots, timestamps, full_offsets, full_dets, predict_flags
+                )
             t_trk1 = time.perf_counter()
 
-            # Stage 4: Build standardized StreamFrameResult & notify plugins
+            # Stage 4: Notify plugins
             t_plg0 = time.perf_counter()
             wall_ms = int(time.time() * 1000)
             batch_results: list[StreamFrameResult] = []
-            batch_det_total = int(len(inf_res.flat_dets))
+            batch_det_total = int(len(full_dets))
 
             for b in range(count):
                 slot = int(slots[b])
@@ -467,6 +558,7 @@ class YoloPipeline:
                 self._hist_bs.append(count)
 
                 self._win_total_frames += count
+                self._win_gpu_frames += gpu_count
                 self._win_batches += 1
                 self._lifetime_frames += count
                 self._lifetime_dets += batch_det_total
@@ -475,7 +567,8 @@ class YoloPipeline:
                     slot = int(slots[b])
                     self._stream_frame_counts[slot] += 1
                     self._stream_win_counts[slot] += 1
-                    self._stream_det_counts[slot] = int(inf_res.det_offsets[b + 1] - inf_res.det_offsets[b])
+                    if predict_flags is None or predict_flags[b] == 0:
+                        self._stream_det_counts[slot] = int(full_offsets[b + 1] - full_offsets[b])
                     self._stream_track_counts[slot] = int(out_offsets[b + 1] - out_offsets[b])
                     self._stream_avg_speeds[slot] = float(summaries[b][4])
                     self._stream_flow[slot] = float(summaries[b][3])
@@ -483,11 +576,13 @@ class YoloPipeline:
                 elapsed = t_end - self._fps_win_start
                 if elapsed >= 1.0:
                     self._cached_total_fps = self._win_total_frames / elapsed
+                    self._cached_gpu_fps = self._win_gpu_frames / elapsed
                     self._cached_batches_sec = self._win_batches / elapsed
                     for idx in range(len(self._stream_win_counts)):
                         self._stream_fps[idx] = self._stream_win_counts[idx] / elapsed
                         self._stream_win_counts[idx] = 0
                     self._win_total_frames = 0
+                    self._win_gpu_frames = 0
                     self._win_batches = 0
                     self._fps_win_start = t_end
                     n_st = max(1, len(self._stream_ids))
@@ -499,7 +594,6 @@ class YoloPipeline:
                     })
 
     def get_preview_jpeg(self, stream_id: str) -> Optional[bytes]:
-        """On-demand JPEG encoding for a single viewed camera (zero cost when unviewed)."""
         slot = self._stream_id_to_slot.get(stream_id)
         if slot is None or self._hub is None:
             return None
@@ -538,14 +632,20 @@ class YoloPipeline:
                 backend=self.config.inference.backend,
                 model_name=self.config.inference.model_path,
                 imgsz=self.config.inference.imgsz,
+                precision=self._gpu_engine.precision if self._gpu_engine else self.config.inference.precision,
+                cuda_graph_active=self._gpu_engine.cuda_graph_active if self._gpu_engine else False,
+                detect_stride=self.config.inference.detect_stride,
+                roi=list(self.config.inference.roi),
                 use_native=self._engine_is_native,
                 native_compiler=NATIVE_COMPILER,
                 trt_available=TRT_AVAILABLE,
                 trt_version=TRT_VERSION,
+                modelopt_available=MODELOPT_AVAILABLE,
                 num_streams=n_st,
                 batch_size=self.config.inference.batch_size,
                 total_fps=total_fps,
                 per_stream_fps=per_fps,
+                gpu_detect_fps=round(self._cached_gpu_fps, 1),
                 batches_per_sec=round(self._cached_batches_sec, 1),
                 avg_batch_fill=avg(self._hist_bs),
                 pack_ms=avg(self._hist_pack),

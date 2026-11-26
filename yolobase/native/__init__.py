@@ -290,6 +290,17 @@ class PyStreamEngine:
             return self._streams[slot_idx].next_id - 1
         return 0
 
+    def process_batch_with_flags(
+        self,
+        slot_indices: np.ndarray,
+        timestamps: np.ndarray,
+        det_offsets: np.ndarray,
+        flat_dets: np.ndarray,
+        predict_only_flags: np.ndarray,
+    ):
+        # Fallback treats predict-only frames as keeping last known boxes without new dets
+        return self.process_batch(slot_indices, timestamps, det_offsets, flat_dets)
+
     def process_batch(
         self,
         slot_indices: np.ndarray,

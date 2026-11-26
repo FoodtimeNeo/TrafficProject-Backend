@@ -541,4 +541,22 @@ std::vector<TrackOutput> NativeByteTracker::update(const DetBox* dets, int n_det
     return outputs;
 }
 
+std::vector<TrackOutput> NativeByteTracker::predict_only() {
+    ++frame_id_;
+    std::vector<TrackOutput> outputs;
+    outputs.reserve(tracked_stracks_.size());
+    for (auto& t : tracked_stracks_) {
+        kf_.predict(t.mean, t.cov);
+        t.frame_id = frame_id_;
+        if (!t.is_activated) continue;
+        auto b = t.current_tlbr();
+        outputs.push_back({t.track_id, b[0], b[1], b[2], b[3], t.score, t.class_id});
+    }
+    for (auto& t : lost_stracks_) {
+        t.mean[7] = 0.0f;
+        kf_.predict(t.mean, t.cov);
+    }
+    return outputs;
+}
+
 } // namespace yolobase
