@@ -131,22 +131,26 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
         }
 
     @app.get("/api/v1/streams/{stream_id}/frame.jpg")
-    async def get_frame_jpeg(stream_id: str):
+    async def get_frame_jpeg(stream_id: str, overlay: bool = Query(default=False)):
         p = get_pipeline()
-        jpg = await asyncio.to_thread(p.get_preview_jpeg, stream_id)
+        jpg = await asyncio.to_thread(p.get_preview_jpeg, stream_id, overlay=overlay)
         if jpg is None:
             raise HTTPException(status_code=404, detail=f"No frame available for {stream_id}")
         return Response(content=jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     @app.get("/api/v1/streams/{stream_id}/mjpeg")
-    async def stream_mjpeg(stream_id: str, fps: int = Query(default=15, ge=1, le=30)):
+    async def stream_mjpeg(
+        stream_id: str,
+        fps: int = Query(default=15, ge=1, le=30),
+        overlay: bool = Query(default=False),
+    ):
         """On-demand MJPEG preview for a single camera (only encodes while viewer is connected)."""
         p = get_pipeline()
         interval = 1.0 / fps
 
         async def gen():
             while True:
-                jpg = await asyncio.to_thread(p.get_preview_jpeg, stream_id)
+                jpg = await asyncio.to_thread(p.get_preview_jpeg, stream_id, overlay=overlay)
                 if jpg is not None:
                     yield (
                         b"--frame\r\n"
@@ -163,7 +167,7 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
     async def ws_telemetry(ws: WebSocket):
         """Real-time WebSocket pushing metrics, 30-stream status, and boxes for subscribed streams."""
         await ws.accept()
-        subscribed: list[str] = ["cam-01", "cam-02", "cam-03", "cam-04"]
+        subscribed: Optional[list[str]] = None
 
         async def receiver():
             nonlocal subscribed
@@ -179,9 +183,10 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
         try:
             while True:
                 p = get_pipeline()
+                active_ids = subscribed if subscribed is not None else p.stream_ids[:4]
                 boxes_map: dict[str, Any] = {}
                 if p.traffic_plugin is not None:
-                    for cid in subscribed:
+                    for cid in active_ids:
                         b = p.traffic_plugin.get_stream_boxes(cid)
                         if b is not None:
                             boxes_map[cid] = b

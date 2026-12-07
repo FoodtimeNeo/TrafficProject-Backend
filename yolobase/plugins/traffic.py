@@ -45,8 +45,10 @@ class TrafficAnalyticsPlugin(BasePlugin):
         with self._lock:
             for r in results:
                 cid = r.stream_id
-                boxes = [
-                    {
+                fw, fh = int(r.frame_width), int(r.frame_height)
+                boxes = []
+                for o in r.objects:
+                    item: dict[str, Any] = {
                         "track_id": o.track_id,
                         "class_id": o.class_id,
                         "class_name": o.class_name,
@@ -55,8 +57,14 @@ class TrafficAnalyticsPlugin(BasePlugin):
                         "speed": round(o.speed_kmh, 1),
                         "accel": round(o.acceleration_mps2, 2),
                     }
-                    for o in r.objects
-                ]
+                    if fw > 0 and fh > 0:
+                        item["bbox_norm"] = [
+                            round(o.bbox[0] / fw, 4),
+                            round(o.bbox[1] / fh, 4),
+                            round(o.bbox[2] / fw, 4),
+                            round(o.bbox[3] / fh, 4),
+                        ]
+                    boxes.append(item)
                 enriched = [
                     {
                         "track_id": o.track_id,
@@ -77,6 +85,8 @@ class TrafficAnalyticsPlugin(BasePlugin):
                     "stream_id": cid,
                     "frame_id": r.frame_id,
                     "timestamp_ms": r.timestamp_ms,
+                    "frame_width": fw,
+                    "frame_height": fh,
                     "vehicle_count": r.vehicle_count,
                     "class_counts": cls_counts,
                     "entry_count": r.entry_count,

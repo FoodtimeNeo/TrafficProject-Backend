@@ -157,7 +157,7 @@ class YoloPipeline:
         self._fps_history: deque[dict[str, float]] = deque(maxlen=60)
 
         self._preview_cache_lock = threading.Lock()
-        self._preview_cache: dict[int, tuple[int, float, bytes]] = {}
+        self._preview_cache: dict[tuple[int, bool], tuple[int, float, bytes]] = {}
 
         self._gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
 
@@ -603,6 +603,8 @@ class YoloPipeline:
                     flow_per_min=float(summ[3]),
                     avg_speed_kmh=float(summ[4]),
                     max_speed_kmh=float(summ[5]),
+                    frame_width=int(self.config.ingest.width),
+                    frame_height=int(self.config.ingest.height),
                 )
             )
 
@@ -668,7 +670,70 @@ class YoloPipeline:
                     "cycle_ms": round(float(np.mean(self._hist_cycle)), 2),
                 })
 
-    def get_preview_jpeg(self, stream_id: str) -> Optional[bytes]:
+    @staticmethod
+    def draw_boxes_overlay(frame: np.ndarray, snapshot: Optional[dict[str, Any]]) -> np.ndarray:
+        """Render bounding boxes, track ID, class name, confidence, and speed (km/h) onto a copy."""
+        vis = frame.copy()
+        if not snapshot:
+            return vis
+        boxes = snapshot.get("boxes")
+        if not boxes:
+            return vis
+
+        palette = (
+            (248, 189, 56),   # #38bdf8
+            (94, 197, 34),    # #22c55e
+            (11, 158, 245),   # #f59e0b
+            (247, 85, 168),   # #a855f7
+            (153, 72, 236),   # #ec4899
+            (133, 113, 251),  # #fb7185
+            (191, 212, 45),   # #2dd4bf
+            (21, 204, 250),   # #facc15
+        )
+        h, w = vis.shape[:2]
+        src_w = int(snapshot.get("frame_width") or 0) or w
+        src_h = int(snapshot.get("frame_height") or 0) or h
+        sx = w / max(1, src_w)
+        sy = h / max(1, src_h)
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        font_scale = max(0.42, min(0.60, w / 2200.0 + 0.15))
+        box_thick = 2 if w >= 900 else 1
+
+        for b in boxes:
+            coords = b.get("bbox")
+            if not coords or len(coords) < 4:
+                continue
+            x1 = max(0, min(w - 1, int(round(coords[0] * sx))))
+            y1 = max(0, min(h - 1, int(round(coords[1] * sy))))
+            x2 = max(0, min(w - 1, int(round(coords[2] * sx))))
+            y2 = max(0, min(h - 1, int(round(coords[3] * sy))))
+            tid = int(b.get("track_id", 0))
+            color = palette[abs(tid) % len(palette)]
+            cv2.rectangle(vis, (x1, y1), (x2, y2), color, box_thick)
+
+            cname = str(b.get("class_name", b.get("class_id", "")))
+            conf = float(b.get("confidence", 0.0)) * 100.0
+            spd = float(b.get("speed", 0.0))
+            label = f"#{tid} {cname} {conf:.0f}% {spd:.0f}km/h"
+            (tw, th), baseline = cv2.getTextSize(label, font, font_scale, 1)
+            pad = 3
+            pill_h = th + baseline + pad * 2
+            top_y = y1 - pill_h if y1 >= pill_h else min(h - pill_h, y1)
+            right_x = min(w - 1, x1 + tw + pad * 2)
+            cv2.rectangle(vis, (x1, max(0, top_y)), (right_x, max(0, top_y) + pill_h), (24, 16, 11), -1)
+            cv2.putText(
+                vis,
+                label,
+                (x1 + pad, max(0, top_y) + th + pad),
+                font,
+                font_scale,
+                color,
+                1,
+                cv2.LINE_AA,
+            )
+        return vis
+
+    def get_preview_jpeg(self, stream_id: str, *, overlay: bool = False) -> Optional[bytes]:
         slot = self._stream_id_to_slot.get(stream_id)
         hub = self._hub
         if slot is None or hub is None:
@@ -678,21 +743,26 @@ class YoloPipeline:
         if frame is None or fid < 0:
             return None
 
+        snapshot = self._traffic_plugin.get_stream_boxes(stream_id) if (overlay and self._traffic_plugin) else None
+        cache_key = (slot, bool(overlay))
+        cache_fid = int(fid) if not overlay else (int(fid) * 1000003 + int(snapshot.get("frame_id", -1) if snapshot else -1))
+
         now = time.perf_counter()
         min_interval = 1.0 / max(1, self.config.preview.max_fps)
         with self._preview_cache_lock:
-            cached = self._preview_cache.get(slot)
-            if cached is not None and (cached[0] == fid or now - cached[1] < min_interval):
+            cached = self._preview_cache.get(cache_key)
+            if cached is not None and (cached[0] == cache_fid or now - cached[1] < min_interval):
                 return cached[2]
 
+        encode_frame = self.draw_boxes_overlay(frame, snapshot) if overlay else frame
         ok, buf = cv2.imencode(
-            ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), int(self.config.preview.jpeg_quality)]
+            ".jpg", encode_frame, [int(cv2.IMWRITE_JPEG_QUALITY), int(self.config.preview.jpeg_quality)]
         )
         if not ok:
             return None
         jpg = buf.tobytes()
         with self._preview_cache_lock:
-            self._preview_cache[slot] = (int(fid), now, jpg)
+            self._preview_cache[cache_key] = (cache_fid, now, jpg)
         return jpg
 
     def get_metrics(self) -> PipelineMetrics:

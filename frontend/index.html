@@ -164,7 +164,8 @@
     <div class="ctrl-group">
       <label>imgsz</label>
       <select id="selImgsz">
-        <option value="640">640 (高精度)</option>
+        <option value="960">960 (远距小目标)</option>
+        <option value="640" selected>640 (高精度)</option>
         <option value="416">416 (高速)</option>
       </select>
     </div>
@@ -261,8 +262,15 @@
 
   <section class="card" style="margin-bottom:16px;">
     <h2>
-      抽样画面预览（按需 MJPEG + 前端 Canvas 叠加检测框/ID/车速，不阻塞后端）
-      <span style="font-size:12px; color:var(--muted)">点击下方列表“预览”可切换（最多 6 路）</span>
+      <span>抽样画面预览（按需 MJPEG + 种类/速度叠画，不阻塞后端）</span>
+      <span style="display:inline-flex; align-items:center; gap:10px; font-size:12px; color:var(--muted)">
+        <label>叠画模式</label>
+        <select id="selOverlayMode" onchange="setOverlayMode(this.value)">
+          <option value="canvas" selected>前端 Canvas 叠画（推荐）</option>
+          <option value="server">服务端烧录 (?overlay=true)</option>
+        </select>
+        <span>点击下方列表“预览”可切换（最多 6 路）</span>
+      </span>
     </h2>
     <div class="preview-grid" id="previewGrid"></div>
   </section>
@@ -292,9 +300,16 @@
 
   <script>
     const COLORS = ["#38bdf8", "#22c55e", "#f59e0b", "#a855f7", "#ec4899", "#fb7185", "#2dd4bf", "#facc15"];
-    let pinnedStreams = ["cam-01", "cam-02", "cam-03", "cam-04"];
+    let pinnedStreams = [];
+    let pinnedInitialized = false;
+    let overlayMode = "canvas";
     let ws = null;
     let controlsSynced = false;
+
+    function setOverlayMode(mode) {
+      overlayMode = mode === "server" ? "server" : "canvas";
+      renderPreviewTiles();
+    }
 
     async function loadModels() {
       try {
@@ -307,17 +322,29 @@
       } catch (e) {}
     }
 
+    function syncStageAspect(cid, w, h) {
+      if (!w || !h) return;
+      const stage = document.getElementById(`stage-${cid}`);
+      if (stage) stage.style.aspectRatio = `${w} / ${h}`;
+      const cvs = document.getElementById(`cvs-${cid}`);
+      if (cvs && (cvs.width !== w || cvs.height !== h)) {
+        cvs.width = w;
+        cvs.height = h;
+      }
+    }
+
     function renderPreviewTiles() {
       const grid = document.getElementById("previewGrid");
+      const overlayQuery = overlayMode === "server" ? "&overlay=true" : "";
       grid.innerHTML = pinnedStreams.map(cid => `
         <div class="cam-tile" data-cid="${cid}">
           <div class="cam-tile-hdr">
             <span><b>${cid}</b> <span id="hdr-${cid}" style="color:var(--muted); margin-left:6px">--</span></span>
             <button class="pin-btn" onclick="togglePin('${cid}')">关闭</button>
           </div>
-          <div class="cam-stage">
-            <img src="/api/v1/streams/${cid}/mjpeg?fps=15" alt="${cid}" />
-            <canvas id="cvs-${cid}" width="640" height="480"></canvas>
+          <div class="cam-stage" id="stage-${cid}">
+            <img id="img-${cid}" src="/api/v1/streams/${encodeURIComponent(cid)}/mjpeg?fps=15${overlayQuery}" alt="${cid}" onload="syncStageAspect('${cid}', this.naturalWidth, this.naturalHeight)" />
+            <canvas id="cvs-${cid}" width="640" height="480" style="${overlayMode === 'server' ? 'display:none' : ''}"></canvas>
           </div>
         </div>
       `).join("");
@@ -331,6 +358,7 @@
         if (pinnedStreams.length >= 6) pinnedStreams.shift();
         pinnedStreams.push(cid);
       }
+      pinnedInitialized = true;
       renderPreviewTiles();
     }
 
@@ -341,29 +369,39 @@
     }
 
     function drawBoxes(cid, data) {
-      const cvs = document.getElementById(`cvs-${cid}`);
-      if (!cvs) return;
-      const ctx = cvs.getContext("2d");
-      ctx.clearRect(0, 0, cvs.width, cvs.height);
       const hdr = document.getElementById(`hdr-${cid}`);
       if (hdr && data) {
         hdr.textContent = `veh=${data.vehicle_count} | ${data.avg_speed_kmh} km/h | flow=${data.flow_per_min}/m`;
       }
-      if (!data || !data.boxes) return;
-      ctx.lineWidth = 2;
-      ctx.font = "bold 12px monospace";
+      const cvs = document.getElementById(`cvs-${cid}`);
+      if (!cvs) return;
+      const img = document.getElementById(`img-${cid}`);
+      const fw = (data && data.frame_width) || (img && img.naturalWidth) || cvs.width || 640;
+      const fh = (data && data.frame_height) || (img && img.naturalHeight) || cvs.height || 480;
+      syncStageAspect(cid, fw, fh);
+
+      const ctx = cvs.getContext("2d");
+      ctx.clearRect(0, 0, cvs.width, cvs.height);
+      if (overlayMode === "server" || !data || !data.boxes) return;
+
+      const scale = Math.max(1, fw / 640);
+      const fontSize = Math.round(12 * scale);
+      const padX = Math.round(4 * scale);
+      const pillH = Math.round(16 * scale);
+      ctx.lineWidth = Math.max(2, Math.round(2 * scale));
+      ctx.font = `bold ${fontSize}px monospace`;
       for (const b of data.boxes) {
         const [x1, y1, x2, y2] = b.bbox;
         const color = COLORS[Math.abs(b.track_id) % COLORS.length];
         ctx.strokeStyle = color;
         ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
         const label = `#${b.track_id} ${b.class_name} ${(b.confidence*100).toFixed(0)}% ${b.speed.toFixed(0)}km/h`;
-        const tw = ctx.measureText(label).width + 8;
-        const ly = Math.max(16, y1);
-        ctx.fillStyle = "rgba(11,16,24,0.78)";
-        ctx.fillRect(x1, ly - 15, tw, 16);
+        const tw = ctx.measureText(label).width + padX * 2;
+        const ly = Math.max(pillH, y1);
+        ctx.fillStyle = "rgba(11,16,24,0.80)";
+        ctx.fillRect(x1, ly - pillH, tw, pillH);
         ctx.fillStyle = color;
-        ctx.fillText(label, x1 + 4, ly - 3);
+        ctx.fillText(label, x1 + padX, ly - Math.round(3 * scale));
       }
     }
 
@@ -450,13 +488,24 @@
 
       drawSparkline(payload.history);
 
-      if (payload.boxes) {
-        for (const cid of pinnedStreams) {
-          drawBoxes(cid, payload.boxes[cid]);
-        }
-      }
-
       if (payload.streams) {
+        const liveIds = payload.streams.map(s => s.stream_id);
+        const liveSet = new Set(liveIds);
+        let pinnedChanged = false;
+        if (!pinnedInitialized && liveIds.length > 0) {
+          pinnedStreams = liveIds.slice(0, 4);
+          pinnedInitialized = true;
+          pinnedChanged = true;
+        } else if (pinnedStreams.some(id => !liveSet.has(id))) {
+          pinnedStreams = pinnedStreams.filter(id => liveSet.has(id));
+          if (pinnedStreams.length === 0 && liveIds.length > 0) {
+            pinnedStreams = liveIds.slice(0, Math.min(4, liveIds.length));
+          }
+          pinnedChanged = true;
+        }
+        if (pinnedChanged) {
+          renderPreviewTiles();
+        }
         document.getElementById("tableNote").textContent = `共 ${payload.streams.length} 路`;
         const tbody = document.getElementById("streamTbody");
         tbody.innerHTML = payload.streams.map(s => {
@@ -476,6 +525,12 @@
             </tr>
           `;
         }).join("");
+      }
+
+      if (payload.boxes) {
+        for (const cid of pinnedStreams) {
+          drawBoxes(cid, payload.boxes[cid]);
+        }
       }
     }
 
@@ -509,8 +564,7 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || "切换失败");
         msg.textContent = "配置已生效";
-        pinnedStreams = pinnedStreams.filter(id => parseInt(id.split("-")[1], 10) <= body.num_streams);
-        if (pinnedStreams.length === 0) pinnedStreams = ["cam-01"];
+        pinnedInitialized = false;
         renderPreviewTiles();
       } catch (e) {
         msg.textContent = `错误: ${e.message}`;

@@ -45,6 +45,8 @@ class StreamFrameResult:
     flow_per_min: float
     avg_speed_kmh: float
     max_speed_kmh: float
+    frame_width: int = 0
+    frame_height: int = 0
     extras: dict[str, Any] = field(default_factory=dict)
 
 

@@ -518,3 +518,70 @@ def test_yolo26_end2end_inference_matches_ultralytics():
         assert float(iou_trt.max(axis=1).mean()) > 0.90
 
 
+def test_traffic_plugin_geometry_and_on_demand_overlay():
+    """Verify boxes include frame dimensions + bbox_norm and server overlay renders non-destructively."""
+    from yolobase.plugins.base import StreamFrameResult, TrackedObject
+    from yolobase.plugins.traffic import TrafficAnalyticsPlugin
+
+    plugin = TrafficAnalyticsPlugin()
+    plugin.on_start(["cam01"])
+    plugin.on_batch_results([
+        StreamFrameResult(
+            slot_idx=0,
+            stream_id="cam01",
+            frame_id=7,
+            timestamp_s=1.0,
+            timestamp_ms=1000,
+            objects=[
+                TrackedObject(
+                    track_id=12,
+                    class_id=2,
+                    class_name="car",
+                    bbox=[128.0, 144.0, 384.0, 360.0],
+                    confidence=0.87,
+                    speed_kmh=42.6,
+                )
+            ],
+            vehicle_count=1,
+            entry_count=1,
+            exit_count=0,
+            flow_per_min=12.0,
+            avg_speed_kmh=42.6,
+            max_speed_kmh=42.6,
+            frame_width=1280,
+            frame_height=720,
+        )
+    ])
+    snap = plugin.get_stream_boxes("cam01")
+    assert snap is not None
+    assert snap["frame_width"] == 1280 and snap["frame_height"] == 720
+    assert len(snap["boxes"]) == 1
+    b = snap["boxes"][0]
+    assert b["class_name"] == "car" and b["speed"] == 42.6
+    assert b["bbox_norm"] == [0.1, 0.2, 0.3, 0.5]
+
+    raw = np.zeros((720, 1280, 3), dtype=np.uint8)
+    drawn = YoloPipeline.draw_boxes_overlay(raw, snap)
+    assert raw.sum() == 0, "draw_boxes_overlay must not mutate the source frame"
+    assert drawn.shape == raw.shape and drawn.sum() > 0, "Overlay should draw visible boxes and labels"
+
+    # Verify get_preview_jpeg caches raw and overlay=True independently without mutating hub frames
+    cfg = AppConfig()
+    cfg.ingest.width, cfg.ingest.height = 1280, 720
+    pipe = YoloPipeline(cfg, plugins=[plugin])
+    pipe._stream_ids = ["cam01"]
+    pipe._stream_id_to_slot = {"cam01": 0}
+    hub = MagicMock()
+    hub.read_latest.return_value = (raw, 7, 1.0)
+    pipe._hub = hub
+
+    jpg_raw = pipe.get_preview_jpeg("cam01", overlay=False)
+    jpg_ovl = pipe.get_preview_jpeg("cam01", overlay=True)
+    assert jpg_raw is not None and jpg_raw[:3] == b"\xff\xd8\xff"
+    assert jpg_ovl is not None and jpg_ovl[:3] == b"\xff\xd8\xff"
+    img_raw = cv2.imdecode(np.frombuffer(jpg_raw, dtype=np.uint8), cv2.IMREAD_COLOR)
+    img_ovl = cv2.imdecode(np.frombuffer(jpg_ovl, dtype=np.uint8), cv2.IMREAD_COLOR)
+    assert img_raw.mean() < 1.0 and img_ovl.sum() > img_raw.sum() + 10000
+
+
+
