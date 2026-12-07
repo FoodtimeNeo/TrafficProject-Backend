@@ -8,7 +8,7 @@ server:
 
 inference:
   backend: "tensorrt"
-  model_path: "models/yolo11n.pt"
+  model_path: "models/road8_yolo26s_tight.pt"
   imgsz: 640
   half: true
   precision: "fp16"
@@ -16,17 +16,20 @@ inference:
   fused_preprocess: true
   overlap_postprocess: true
   detect_stride: 2
+  adaptive_stride: true
+  idle_detect_stride: 4
+  idle_motion_thresh: 2.0
   roi: [0.0, 0.0, 1.0, 1.0]
   calib_dir: ""
   calib_images: 64
-  conf_threshold: 0.25
+  conf_threshold: 0.28
   iou_threshold: 0.45
   max_det: 100
   batch_size: 30
   batch_collect_ms: 0.0
   engine_cache_dir: "models/cache"
-  # COCO traffic classes: person(0), bicycle(1), car(2), motorcycle(3), bus(5), truck(7)
-  class_filter: [0, 1, 2, 3, 5, 7]
+  # 8-class road_8cls taxonomy (Person, Car, Van, Bus, Truck, MotorBike, Bike, Tricycle)
+  class_filter: []
 
 native:
   enabled: true

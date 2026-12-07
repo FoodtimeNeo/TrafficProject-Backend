@@ -11,6 +11,7 @@ Supports:
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from collections import deque
@@ -23,7 +24,12 @@ import cv2
 import numpy as np
 import torch
 
-from yolobase.calibration import load_calibrations_from_file, resolve_camera_calibration
+from yolobase.calibration import (
+    CameraCalibration,
+    load_calibrations_from_file,
+    project_fitted_3d_cuboid,
+    resolve_camera_calibration,
+)
 from yolobase.config import AppConfig
 from yolobase.inference import (
     MODELOPT_AVAILABLE,
@@ -65,6 +71,7 @@ class PipelineMetrics:
     precision: str = "fp16"
     cuda_graph_active: bool = False
     detect_stride: int = 1
+    adaptive_stride: bool = False
     roi: list[float] = field(default_factory=lambda: [0.0, 0.0, 1.0, 1.0])
     use_native: bool = True
     native_compiler: str = NATIVE_COMPILER
@@ -125,6 +132,9 @@ class YoloPipeline:
         self._stream_ids: list[str] = []
         self._stream_id_to_slot: dict[str, int] = {}
         self._slot_tick: list[int] = []
+        self._slot_phase: list[int] = []
+        self._stream_cals: list[Optional[CameraCalibration]] = []
+        self._track_headings: list[dict[int, tuple[float, float, float, float, float]]] = []
 
         self._metrics_lock = threading.Lock()
         self._stream_frame_counts: list[int] = []
@@ -158,7 +168,7 @@ class YoloPipeline:
         self._fps_history: deque[dict[str, float]] = deque(maxlen=60)
 
         self._preview_cache_lock = threading.Lock()
-        self._preview_cache: dict[tuple[int, bool], tuple[int, float, bytes]] = {}
+        self._preview_cache: dict[tuple[int, bool, str], tuple[int, float, bytes]] = {}
 
         self._gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
 
@@ -218,7 +228,17 @@ class YoloPipeline:
             self._apply_stream_calibrations(w, h)
 
             allocation = {"device": "cuda:0"} if device_frames else {"pin_memory": torch.cuda.is_available()}
-            use_selected_pack = (detect_stride > 1) and hasattr(self._hub, "pack_batch_selected")
+            idle_stride = (
+                max(detect_stride, int(cfg.inference.idle_detect_stride))
+                if cfg.inference.adaptive_stride
+                else detect_stride
+            )
+            use_adaptive = (
+                bool(cfg.inference.adaptive_stride)
+                and (idle_stride > detect_stride)
+                and hasattr(self._hub, "get_motion_scores")
+            )
+            use_selected_pack = (detect_stride > 1 or use_adaptive) and hasattr(self._hub, "pack_batch_selected")
             if use_selected_pack:
                 # Zero-copy strided path: allocate ONLY the compact GPU-detect pinned staging buffer!
                 self._detect_frames = torch.empty((gpu_max_batch, h, w, 3), dtype=torch.uint8, **allocation)
@@ -227,7 +247,7 @@ class YoloPipeline:
                 self._pack_frames = torch.empty((pack_cap, h, w, 3), dtype=torch.uint8, **allocation)
                 self._detect_frames = (
                     self._pack_frames
-                    if detect_stride == 1
+                    if (detect_stride == 1 and not use_adaptive)
                     else torch.empty((pack_cap, h, w, 3), dtype=torch.uint8, **allocation)
                 )
 
@@ -260,7 +280,11 @@ class YoloPipeline:
                 self._preview_cache.clear()
 
             # Stagger per-slot detection phase so every cycle evenly splits GPU work across 1/detect_stride
-            self._slot_tick = [i % detect_stride for i in range(n_streams)]
+            # (and across 1/idle_stride when Reducto adaptive motion-gated stride relaxes quiet streams)
+            phase_mod = max(detect_stride, idle_stride if use_adaptive else detect_stride)
+            self._slot_tick = [0] * n_streams
+            self._slot_phase = [i % phase_mod for i in range(n_streams)]
+            self._track_headings = [{} for _ in range(n_streams)]
 
             with self._metrics_lock:
                 self._stream_frame_counts = [0] * n_streams
@@ -363,6 +387,12 @@ class YoloPipeline:
                 inf.use_cuda_graph = bool(updates["use_cuda_graph"])
             if "detect_stride" in updates and updates["detect_stride"] is not None:
                 inf.detect_stride = max(1, min(5, int(updates["detect_stride"])))
+            if "adaptive_stride" in updates and updates["adaptive_stride"] is not None:
+                inf.adaptive_stride = bool(updates["adaptive_stride"])
+            if "idle_detect_stride" in updates and updates["idle_detect_stride"] is not None:
+                inf.idle_detect_stride = max(1, min(8, int(updates["idle_detect_stride"])))
+            if "idle_motion_thresh" in updates and updates["idle_motion_thresh"] is not None:
+                inf.idle_motion_thresh = max(0.0, float(updates["idle_motion_thresh"]))
             if "roi" in updates and isinstance(updates["roi"], list) and len(updates["roi"]) == 4:
                 inf.roi = [float(v) for v in updates["roi"]]
             if "model_path" in updates and updates["model_path"]:
@@ -411,6 +441,7 @@ class YoloPipeline:
                 logger.warning("Configured calibration_file does not exist: %s", cal_path)
 
         spec_by_id = {s.id: s for s in cfg.ingest.streams}
+        self._stream_cals = [None] * len(self._stream_ids)
         applied_bev = 0
         applied_vp = 0
         for slot, sid in enumerate(self._stream_ids):
@@ -433,6 +464,7 @@ class YoloPipeline:
                     cal = override
             if cal is None:
                 continue
+            self._stream_cals[slot] = cal
             if cal.bev_matrix is not None:
                 self._stream_engine.set_bev_matrix(slot, cal.bev_matrix.reshape(-1))
                 applied_bev += 1
@@ -521,7 +553,18 @@ class YoloPipeline:
         pack_cap = max(1, min(cfg.inference.batch_size, n_streams))
         collect_s = max(0.0, cfg.inference.batch_collect_ms / 1000.0)
         detect_stride = max(1, int(cfg.inference.detect_stride))
-        use_selected_pack = (detect_stride > 1) and hasattr(self._hub, "pack_batch_selected")
+        idle_stride = (
+            max(detect_stride, int(cfg.inference.idle_detect_stride))
+            if cfg.inference.adaptive_stride
+            else detect_stride
+        )
+        idle_thresh = float(cfg.inference.idle_motion_thresh)
+        use_adaptive = (
+            bool(cfg.inference.adaptive_stride)
+            and (idle_stride > detect_stride)
+            and hasattr(self._hub, "get_motion_scores")
+        )
+        use_selected_pack = (detect_stride > 1 or use_adaptive) and hasattr(self._hub, "pack_batch_selected")
         pack_view = self._pack_frames if self._pack_frames.is_cuda else self._pack_frames.numpy()
         detect_view = self._detect_frames if self._detect_frames.is_cuda else self._detect_frames.numpy()
         copy_mask = np.ones(n_streams, dtype=np.uint8)
@@ -549,7 +592,7 @@ class YoloPipeline:
             t_cycle0 = time.perf_counter()
 
             # Stage 1 & 2: Pack latest frames and run GPU inference
-            if detect_stride == 1:
+            if detect_stride == 1 and not use_adaptive:
                 count, slots, fids, timestamps = self._hub.pack_batch(pack_view, pack_cap)
                 if count == 0:
                     continue
@@ -564,10 +607,20 @@ class YoloPipeline:
                 full_offsets = inf_res.det_offsets
                 full_dets = inf_res.flat_dets
             elif use_selected_pack:
-                # Zero-copy strided packing: ONLY copy pixels for slots due for GPU detection!
+                # Zero-copy strided packing + Reducto microsecond motion-gated adaptive stride:
+                # quiet/static cameras relax to idle_stride, active traffic stays at full detect_stride.
+                motion_scores = self._hub.get_motion_scores() if use_adaptive else None
                 for slot in range(n_streams):
                     tick = self._slot_tick[slot]
-                    copy_mask[slot] = 1 if (tick < 2 or (tick % detect_stride) == 0) else 0
+                    eff_stride = detect_stride
+                    if (
+                        motion_scores is not None
+                        and float(motion_scores[slot]) < idle_thresh
+                        and self._stream_avg_speeds[slot] < 4.0
+                    ):
+                        eff_stride = idle_stride
+                    phase = self._slot_phase[slot] if slot < len(self._slot_phase) else 0
+                    copy_mask[slot] = 1 if (tick < 2 or ((tick + phase) % eff_stride) == 0) else 0
                 count, gpu_count, slots, fids, timestamps, copied_flags = self._hub.pack_batch_selected(
                     detect_view, pack_cap, copy_mask
                 )
@@ -610,13 +663,22 @@ class YoloPipeline:
                 if count == 0:
                     continue
                 t_pack1 = time.perf_counter()
+                motion_scores = self._hub.get_motion_scores() if use_adaptive else None
                 predict_flags = np.zeros(count, dtype=np.uint8)
                 det_batch_indices: list[int] = []
                 for b in range(count):
                     slot = int(slots[b])
                     tick = self._slot_tick[slot]
                     self._slot_tick[slot] = tick + 1
-                    if tick >= 2 and (tick % detect_stride) != 0:
+                    eff_stride = detect_stride
+                    if (
+                        motion_scores is not None
+                        and float(motion_scores[slot]) < idle_thresh
+                        and self._stream_avg_speeds[slot] < 4.0
+                    ):
+                        eff_stride = idle_stride
+                    phase = self._slot_phase[slot] if slot < len(self._slot_phase) else 0
+                    if tick >= 2 and ((tick + phase) % eff_stride) != 0:
                         predict_flags[b] = 1
                     else:
                         det_batch_indices.append(b)
@@ -674,21 +736,64 @@ class YoloPipeline:
         batch_results: list[StreamFrameResult] = []
         batch_det_total = int(len(full_dets))
 
+        anchor_y_ratio = float(self.config.analytics.anchor_y_ratio)
         for b in range(count):
             slot = int(slots[b])
             cid = self._stream_ids[slot]
             s_i, e_i = int(out_offsets[b]), int(out_offsets[b + 1])
+            cal = self._stream_cals[slot] if slot < len(self._stream_cals) else None
+            H_mat = cal.bev_matrix if (cal is not None and cal.cam_pos is not None) else None
+            h_map = self._track_headings[slot] if slot < len(self._track_headings) else None
+            ts_b = float(timestamps[b])
             objs: list[TrackedObject] = []
             for k in range(s_i, e_i):
                 f_row = items_f32[k]
                 i_row = items_i32[k]
+                tid = int(i_row[0])
                 cls_id = int(i_row[1])
+                cname = class_names.get(cls_id, str(cls_id))
+                bbox = [float(f_row[0]), float(f_row[1]), float(f_row[2]), float(f_row[3])]
+                cuboid_2d = None
+                if H_mat is not None and h_map is not None:
+                    u_a = 0.5 * (bbox[0] + bbox[2])
+                    v_a = bbox[1] + anchor_y_ratio * (bbox[3] - bbox[1])
+                    gw = float(H_mat[2, 0] * u_a + H_mat[2, 1] * v_a + H_mat[2, 2])
+                    if abs(gw) > 1e-6:
+                        gx = float(H_mat[0, 0] * u_a + H_mat[0, 1] * v_a + H_mat[0, 2]) / gw
+                        gz = float(H_mat[1, 0] * u_a + H_mat[1, 1] * v_a + H_mat[1, 2]) / gw
+                        prev = h_map.get(tid)
+                        if prev is None:
+                            h_map[tid] = (gx, gz, 0.0, 0.0, ts_b)
+                            hx, hz = 0.0, 0.0
+                        else:
+                            rgx, rgz, hx, hz, _ = prev
+                            dx, dz = gx - rgx, gz - rgz
+                            dist = math.hypot(dx, dz)
+                            if 0.45 <= dist <= 18.0:
+                                nhx, nhz = dx / dist, dz / dist
+                                if hx != 0.0 or hz != 0.0:
+                                    # Smooth EMA heading update along trajectory
+                                    ex = 0.72 * hx + 0.28 * nhx
+                                    ez = 0.72 * hz + 0.28 * nhz
+                                    en = math.hypot(ex, ez)
+                                    if en > 1e-4:
+                                        hx, hz = ex / en, ez / en
+                                    else:
+                                        hx, hz = nhx, nhz
+                                else:
+                                    hx, hz = nhx, nhz
+                                h_map[tid] = (gx, gz, hx, hz, ts_b)
+                            else:
+                                # Stopped or small jitter: keep persisted travel heading!
+                                h_map[tid] = (rgx, rgz, hx, hz, ts_b)
+                        if hx != 0.0 or hz != 0.0:
+                            cuboid_2d = project_fitted_3d_cuboid(cal, bbox, gx, gz, hx, hz, cname)
                 objs.append(
                     TrackedObject(
-                        track_id=int(i_row[0]),
+                        track_id=tid,
                         class_id=cls_id,
-                        class_name=class_names.get(cls_id, str(cls_id)),
-                        bbox=[float(f_row[0]), float(f_row[1]), float(f_row[2]), float(f_row[3])],
+                        class_name=cname,
+                        bbox=bbox,
                         confidence=float(f_row[4]),
                         speed_kmh=float(f_row[5]),
                         velocity_mps=float(f_row[6]),
@@ -696,8 +801,13 @@ class YoloPipeline:
                         section_id=int(i_row[2]),
                         preceding_id=int(i_row[3]),
                         space_headway_m=float(f_row[8]),
+                        cuboid_2d=cuboid_2d,
                     )
                 )
+            if h_map is not None and len(h_map) > 128:
+                stale_ids = [t_k for t_k, val in h_map.items() if ts_b - val[4] > 6.0]
+                for t_k in stale_ids:
+                    del h_map[t_k]
             summ = summaries[b]
             batch_results.append(
                 StreamFrameResult(
@@ -781,8 +891,13 @@ class YoloPipeline:
                 })
 
     @staticmethod
-    def draw_boxes_overlay(frame: np.ndarray, snapshot: Optional[dict[str, Any]]) -> np.ndarray:
-        """Render bounding boxes, track ID, class name, confidence, and speed (km/h) onto a copy."""
+    def draw_boxes_overlay(
+        frame: np.ndarray,
+        snapshot: Optional[dict[str, Any]],
+        *,
+        style: str = "3d",
+    ) -> np.ndarray:
+        """Render tight vehicle-fitting overlays (3D cuboid / HUD corners / rect) + class & speed."""
         vis = frame.copy()
         if not snapshot:
             return vis
@@ -790,15 +905,28 @@ class YoloPipeline:
         if not boxes:
             return vis
 
-        palette = (
-            (248, 189, 56),   # #38bdf8
-            (94, 197, 34),    # #22c55e
-            (11, 158, 245),   # #f59e0b
-            (247, 85, 168),   # #a855f7
-            (153, 72, 236),   # #ec4899
-            (133, 113, 251),  # #fb7185
-            (191, 212, 45),   # #2dd4bf
-            (21, 204, 250),   # #facc15
+        # Class-consistent high-contrast BGR palette (cleaner & more legible than random per-ID rainbow)
+        class_palette = {
+            "car": (166, 226, 52),        # #34e2a6 emerald-cyan
+            "van": (248, 189, 56),        # #38bdf8 sky blue
+            "bus": (247, 85, 168),        # #a855f7 vivid violet
+            "truck": (11, 158, 245),      # #f59e0b warm amber
+            "person": (133, 113, 251),    # #fb7185 coral rose
+            "motorbike": (21, 204, 250),  # #facc15 yellow
+            "motorcycle": (21, 204, 250),
+            "bike": (191, 212, 45),       # #2dd4bf teal
+            "bicycle": (191, 212, 45),
+            "tricycle": (153, 72, 236),   # #ec4899 magenta
+        }
+        fallback_palette = (
+            (166, 226, 52),
+            (248, 189, 56),
+            (11, 158, 245),
+            (247, 85, 168),
+            (153, 72, 236),
+            (133, 113, 251),
+            (191, 212, 45),
+            (21, 204, 250),
         )
         h, w = vis.shape[:2]
         src_w = int(snapshot.get("frame_width") or 0) or w
@@ -806,8 +934,14 @@ class YoloPipeline:
         sx = w / max(1, src_w)
         sy = h / max(1, src_h)
         font = cv2.FONT_HERSHEY_SIMPLEX
-        font_scale = max(0.42, min(0.60, w / 2200.0 + 0.15))
-        box_thick = 2 if w >= 900 else 1
+        font_scale = max(0.38, min(0.56, w / 2300.0 + 0.14))
+        line_thick = 2 if w >= 900 else 1
+        mode = (style or "3d").lower()
+
+        # Pass 1: Collect translucent ground footprints / soft fills on a single overlay buffer (1 fast blend!)
+        fill_layer = vis.copy()
+        has_fill = False
+        scaled_items: list[tuple[dict[str, Any], tuple[int, int, int], tuple[int, int, int, int], Optional[np.ndarray]]] = []
 
         for b in boxes:
             coords = b.get("bbox")
@@ -818,23 +952,82 @@ class YoloPipeline:
             x2 = max(0, min(w - 1, int(round(coords[2] * sx))))
             y2 = max(0, min(h - 1, int(round(coords[3] * sy))))
             tid = int(b.get("track_id", 0))
-            color = palette[abs(tid) % len(palette)]
-            cv2.rectangle(vis, (x1, y1), (x2, y2), color, box_thick)
-
             cname = str(b.get("class_name", b.get("class_id", "")))
-            conf = float(b.get("confidence", 0.0)) * 100.0
+            color = class_palette.get(cname.lower(), fallback_palette[abs(tid) % len(fallback_palette)])
+
+            cuboid_pts = None
+            raw_cub = b.get("cuboid_2d")
+            if mode == "3d" and raw_cub and len(raw_cub) == 8:
+                pts = np.array(
+                    [[int(round(pt[0] * sx)), int(round(pt[1] * sy))] for pt in raw_cub],
+                    dtype=np.int32,
+                )
+                cuboid_pts = pts
+                # Translucent tire-contact ground footprint + subtle front-bumper face highlight
+                cv2.fillConvexPoly(fill_layer, pts[:4], color, cv2.LINE_AA)
+                front_face = np.array([pts[0], pts[1], pts[5], pts[4]], dtype=np.int32)
+                bright = tuple(min(255, int(c * 1.15 + 30)) for c in color)
+                cv2.fillConvexPoly(fill_layer, front_face, bright, cv2.LINE_AA)
+                has_fill = True
+            elif mode in ("3d", "corners"):
+                strip_h = max(4, min(14, (y2 - y1) // 5))
+                cv2.rectangle(fill_layer, (x1, max(y1, y2 - strip_h)), (x2, y2), color, -1)
+                has_fill = True
+
+            scaled_items.append((b, color, (x1, y1, x2, y2), cuboid_pts))
+
+        if has_fill:
+            alpha = 0.22 if mode == "3d" else 0.08
+            cv2.addWeighted(fill_layer, alpha, vis, 1.0 - alpha, 0.0, vis)
+
+        # Pass 2: Crisp anti-aliased wireframes / corner brackets + compact pills
+        for b, color, (x1, y1, x2, y2), pts in scaled_items:
+            tid = int(b.get("track_id", 0))
+            cname = str(b.get("class_name", b.get("class_id", "")))
             spd = float(b.get("speed", 0.0))
-            label = f"#{tid} {cname} {conf:.0f}% {spd:.0f}km/h"
+
+            if pts is not None:
+                # 3D perspective fitted wireframe: ground quad, 4 pillars, roof quad, bold front edge
+                cv2.polylines(vis, [pts[:4]], True, color, line_thick, cv2.LINE_AA)
+                cv2.polylines(vis, [pts[4:]], True, color, line_thick, cv2.LINE_AA)
+                for i in range(4):
+                    cv2.line(vis, tuple(pts[i]), tuple(pts[i + 4]), color, line_thick, cv2.LINE_AA)
+                front_col = tuple(min(255, int(c * 1.2 + 45)) for c in color)
+                cv2.line(vis, tuple(pts[0]), tuple(pts[1]), front_col, line_thick + 1, cv2.LINE_AA)
+                anchor_x = max(0, min(w - 1, int(np.min(pts[:, 0]))))
+                anchor_y = max(0, min(h - 1, int(np.min(pts[:, 1]))))
+            elif mode == "rect":
+                cv2.rectangle(vis, (x1, y1), (x2, y2), color, line_thick)
+                anchor_x, anchor_y = x1, y1
+            else:
+                # Sleek tight HUD corner brackets + ground contact anchor bar
+                bw, bh = max(1, x2 - x1), max(1, y2 - y1)
+                clen = max(5, min(16, int(min(bw, bh) * 0.24)))
+                t_b = line_thick + 1 if w >= 900 else 2
+                # Top-left, top-right, bottom-left, bottom-right brackets
+                cv2.line(vis, (x1, y1), (x1 + clen, y1), color, t_b, cv2.LINE_AA)
+                cv2.line(vis, (x1, y1), (x1, y1 + clen), color, t_b, cv2.LINE_AA)
+                cv2.line(vis, (x2, y1), (x2 - clen, y1), color, t_b, cv2.LINE_AA)
+                cv2.line(vis, (x2, y1), (x2, y1 + clen), color, t_b, cv2.LINE_AA)
+                cv2.line(vis, (x1, y2), (x1 + clen, y2), color, t_b, cv2.LINE_AA)
+                cv2.line(vis, (x1, y2), (x1, y2 - clen), color, t_b, cv2.LINE_AA)
+                cv2.line(vis, (x2, y2), (x2 - clen, y2), color, t_b, cv2.LINE_AA)
+                cv2.line(vis, (x2, y2), (x2, y2 - clen), color, t_b, cv2.LINE_AA)
+                # Subtle ground contact line across bottom edge
+                cv2.line(vis, (x1 + clen, y2), (x2 - clen, y2), color, 1, cv2.LINE_AA)
+                anchor_x, anchor_y = x1, y1
+
+            label = f"#{tid} {cname} {spd:.0f}km/h"
             (tw, th), baseline = cv2.getTextSize(label, font, font_scale, 1)
             pad = 3
             pill_h = th + baseline + pad * 2
-            top_y = y1 - pill_h if y1 >= pill_h else min(h - pill_h, y1)
-            right_x = min(w - 1, x1 + tw + pad * 2)
-            cv2.rectangle(vis, (x1, max(0, top_y)), (right_x, max(0, top_y) + pill_h), (24, 16, 11), -1)
+            top_y = anchor_y - pill_h - 1 if anchor_y >= pill_h + 1 else min(h - pill_h, anchor_y)
+            right_x = min(w - 1, anchor_x + tw + pad * 2)
+            cv2.rectangle(vis, (anchor_x, max(0, top_y)), (right_x, max(0, top_y) + pill_h), (24, 16, 11), -1)
             cv2.putText(
                 vis,
                 label,
-                (x1 + pad, max(0, top_y) + th + pad),
+                (anchor_x + pad, max(0, top_y) + th + pad),
                 font,
                 font_scale,
                 color,
@@ -843,7 +1036,7 @@ class YoloPipeline:
             )
         return vis
 
-    def get_preview_jpeg(self, stream_id: str, *, overlay: bool = False) -> Optional[bytes]:
+    def get_preview_jpeg(self, stream_id: str, *, overlay: bool = False, style: str = "3d") -> Optional[bytes]:
         slot = self._stream_id_to_slot.get(stream_id)
         hub = self._hub
         if slot is None or hub is None:
@@ -854,7 +1047,8 @@ class YoloPipeline:
             return None
 
         snapshot = self._traffic_plugin.get_stream_boxes(stream_id) if (overlay and self._traffic_plugin) else None
-        cache_key = (slot, bool(overlay))
+        norm_style = (style or "3d").lower()
+        cache_key = (slot, bool(overlay), norm_style if overlay else "")
         cache_fid = int(fid) if not overlay else (int(fid) * 1000003 + int(snapshot.get("frame_id", -1) if snapshot else -1))
 
         now = time.perf_counter()
@@ -864,7 +1058,7 @@ class YoloPipeline:
             if cached is not None and (cached[0] == cache_fid or now - cached[1] < min_interval):
                 return cached[2]
 
-        encode_frame = self.draw_boxes_overlay(frame, snapshot) if overlay else frame
+        encode_frame = self.draw_boxes_overlay(frame, snapshot, style=norm_style) if overlay else frame
         ok, buf = cv2.imencode(
             ".jpg", encode_frame, [int(cv2.IMWRITE_JPEG_QUALITY), int(self.config.preview.jpeg_quality)]
         )
@@ -891,6 +1085,7 @@ class YoloPipeline:
                 precision=self._gpu_engine.precision if self._gpu_engine else self.config.inference.precision,
                 cuda_graph_active=self._gpu_engine.cuda_graph_active if self._gpu_engine else False,
                 detect_stride=self.config.inference.detect_stride,
+                adaptive_stride=bool(self.config.inference.adaptive_stride),
                 roi=list(self.config.inference.roi),
                 use_native=self._engine_is_native,
                 native_compiler=NATIVE_COMPILER,

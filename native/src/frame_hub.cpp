@@ -38,11 +38,47 @@ void NativeFrameHub::push_frame_raw(int slot_idx, const uint8_t* src, size_t nby
     // and we lock to guard concurrent reader swap. Copying 921KB takes ~40us.
     std::lock_guard<std::mutex> lk(s.mtx);
     int back = 1 - s.front;
+    const uint64_t prev_ver = s.version.load(std::memory_order_relaxed);
+    if (prev_ver > 0) {
+        // Reducto-style microsecond sparse-grid (32x18) mean abs diff against previous frame
+        const uint8_t* prev = s.buf[s.front].data();
+        const int step_y = std::max(1, height_ / 18);
+        const int step_x = std::max(1, width_ / 32);
+        const size_t row_bytes = static_cast<size_t>(width_) * static_cast<size_t>(channels_);
+        uint64_t diff_sum = 0;
+        uint32_t sample_cnt = 0;
+        for (int y = step_y / 2; y < height_; y += step_y) {
+            const size_t row_off = static_cast<size_t>(y) * row_bytes;
+            for (int x = step_x / 2; x < width_; x += step_x) {
+                const size_t off = row_off + static_cast<size_t>(x) * static_cast<size_t>(channels_);
+                for (int c = 0; c < channels_; ++c) {
+                    int d = static_cast<int>(src[off + c]) - static_cast<int>(prev[off + c]);
+                    diff_sum += static_cast<uint64_t>(d < 0 ? -d : d);
+                }
+                sample_cnt += static_cast<uint32_t>(channels_);
+            }
+        }
+        float motion = sample_cnt > 0 ? static_cast<float>(diff_sum) / static_cast<float>(sample_cnt) : 255.0f;
+        // Exponentially smooth slightly so 1 static duplicate frame doesn't immediately drop motion to 0
+        float old_m = s.motion_score.load(std::memory_order_relaxed);
+        float smoothed = (prev_ver == 1) ? motion : (old_m * 0.45f + motion * 0.55f);
+        s.motion_score.store(smoothed, std::memory_order_relaxed);
+    } else {
+        s.motion_score.store(255.0f, std::memory_order_relaxed);
+    }
     std::memcpy(s.buf[back].data(), src, frame_bytes_);
     s.front = back;
     s.frame_id = frame_id;
     s.timestamp = timestamp;
     s.version.fetch_add(1, std::memory_order_release);
+}
+
+std::vector<float> NativeFrameHub::get_motion_scores() const {
+    std::vector<float> out(static_cast<size_t>(max_streams_), 255.0f);
+    for (int i = 0; i < max_streams_; ++i) {
+        out[static_cast<size_t>(i)] = slots_[static_cast<size_t>(i)]->motion_score.load(std::memory_order_relaxed);
+    }
+    return out;
 }
 
 int NativeFrameHub::ready_count() const {

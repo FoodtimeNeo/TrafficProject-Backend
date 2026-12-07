@@ -45,17 +45,31 @@ class PyFrameHub:
         self._timestamps = [0.0] * max_streams
         self._versions = [0] * max_streams
         self._consumed = [0] * max_streams
+        self._motion = np.full(max_streams, 255.0, dtype=np.float32)
         self._cursor = 0
 
     def push_frame(self, slot_idx: int, frame: np.ndarray, frame_id: int, timestamp: float) -> None:
+        arr = np.ascontiguousarray(frame, dtype=np.uint8)
         with self._locks[slot_idx]:
-            self._frames[slot_idx] = np.ascontiguousarray(frame, dtype=np.uint8)
+            prev = self._frames[slot_idx]
+            if prev is not None and prev.shape == arr.shape:
+                sy = max(1, self.height // 18)
+                sx = max(1, self.width // 32)
+                diff = np.abs(arr[sy // 2::sy, sx // 2::sx].astype(np.int16) - prev[sy // 2::sy, sx // 2::sx].astype(np.int16))
+                m = float(diff.mean())
+                self._motion[slot_idx] = m if self._versions[slot_idx] == 1 else (0.45 * float(self._motion[slot_idx]) + 0.55 * m)
+            else:
+                self._motion[slot_idx] = 255.0
+            self._frames[slot_idx] = arr
             self._frame_ids[slot_idx] = int(frame_id)
             self._timestamps[slot_idx] = float(timestamp)
             self._versions[slot_idx] += 1
 
     def ready_count(self) -> int:
         return sum(1 for v, c in zip(self._versions, self._consumed) if v > c)
+
+    def get_motion_scores(self) -> np.ndarray:
+        return self._motion.copy()
 
     def pack_batch(
         self, dst_batch: np.ndarray, max_batch: int, only_updated: bool = True

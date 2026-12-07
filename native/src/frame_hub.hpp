@@ -56,6 +56,10 @@ public:
     // Count how many slots have fresh unconsumed frames right now (lock-free atomic scan).
     int ready_count() const;
 
+    // Sparse-grid per-slot motion score (0..255 mean abs diff vs previous frame, ~2us/push)
+    // for Reducto-style adaptive motion-gated detection stride.
+    std::vector<float> get_motion_scores() const;
+
     int max_streams() const { return max_streams_; }
     int height() const { return height_; }
     int width() const { return width_; }
@@ -74,6 +78,7 @@ private:
         double timestamp{0.0};
         std::atomic<uint64_t> version{0};
         std::atomic<uint64_t> consumed_version{0};
+        std::atomic<float> motion_score{255.0f};
     };
 
     int max_streams_;

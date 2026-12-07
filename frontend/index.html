@@ -264,6 +264,12 @@
     <h2>
       <span>抽样画面预览（按需 MJPEG + 种类/速度叠画，不阻塞后端）</span>
       <span style="display:inline-flex; align-items:center; gap:10px; font-size:12px; color:var(--muted)">
+        <label>框体样式</label>
+        <select id="selBoxStyle" onchange="setBoxStyle(this.value)">
+          <option value="3d" selected>3D 贴合框（推荐）</option>
+          <option value="corners">紧致 HUD 角标</option>
+          <option value="rect">经典矩形框</option>
+        </select>
         <label>叠画模式</label>
         <select id="selOverlayMode" onchange="setOverlayMode(this.value)">
           <option value="canvas" selected>前端 Canvas 叠画（推荐）</option>
@@ -299,16 +305,39 @@
   </section>
 
   <script>
-    const COLORS = ["#38bdf8", "#22c55e", "#f59e0b", "#a855f7", "#ec4899", "#fb7185", "#2dd4bf", "#facc15"];
+    const COLORS = ["#34e2a6", "#38bdf8", "#f59e0b", "#a855f7", "#ec4899", "#fb7185", "#2dd4bf", "#facc15"];
+    const CLASS_COLORS = {
+      car: "#34e2a6",
+      van: "#38bdf8",
+      bus: "#a855f7",
+      truck: "#f59e0b",
+      person: "#fb7185",
+      motorbike: "#facc15",
+      motorcycle: "#facc15",
+      bike: "#2dd4bf",
+      bicycle: "#2dd4bf",
+      tricycle: "#ec4899",
+    };
     let pinnedStreams = [];
     let pinnedInitialized = false;
     let overlayMode = "canvas";
+    let boxStyle = "3d";
     let ws = null;
     let controlsSynced = false;
 
     function setOverlayMode(mode) {
       overlayMode = mode === "server" ? "server" : "canvas";
       renderPreviewTiles();
+    }
+
+    function setBoxStyle(style) {
+      boxStyle = ["3d", "corners", "rect"].includes(style) ? style : "3d";
+      if (overlayMode === "server") renderPreviewTiles();
+    }
+
+    function getBoxColor(b) {
+      const k = String(b.class_name || "").toLowerCase();
+      return CLASS_COLORS[k] || COLORS[Math.abs(b.track_id || 0) % COLORS.length];
     }
 
     async function loadModels() {
@@ -335,7 +364,7 @@
 
     function renderPreviewTiles() {
       const grid = document.getElementById("previewGrid");
-      const overlayQuery = overlayMode === "server" ? "&overlay=true" : "";
+      const overlayQuery = overlayMode === "server" ? `&overlay=true&style=${encodeURIComponent(boxStyle)}` : "";
       grid.innerHTML = pinnedStreams.map(cid => `
         <div class="cam-tile" data-cid="${cid}">
           <div class="cam-tile-hdr">
@@ -385,23 +414,103 @@
       if (overlayMode === "server" || !data || !data.boxes) return;
 
       const scale = Math.max(1, fw / 640);
-      const fontSize = Math.round(12 * scale);
+      const fontSize = Math.round(11 * scale);
       const padX = Math.round(4 * scale);
-      const pillH = Math.round(16 * scale);
-      ctx.lineWidth = Math.max(2, Math.round(2 * scale));
+      const pillH = Math.round(15 * scale);
+      const lw = Math.max(1.5, 1.6 * scale);
       ctx.font = `bold ${fontSize}px monospace`;
       for (const b of data.boxes) {
         const [x1, y1, x2, y2] = b.bbox;
-        const color = COLORS[Math.abs(b.track_id) % COLORS.length];
-        ctx.strokeStyle = color;
-        ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
-        const label = `#${b.track_id} ${b.class_name} ${(b.confidence*100).toFixed(0)}% ${b.speed.toFixed(0)}km/h`;
+        const color = getBoxColor(b);
+        let anchorX = x1, anchorY = y1;
+
+        if (boxStyle === "3d" && Array.isArray(b.cuboid_2d) && b.cuboid_2d.length === 8) {
+          const pts = b.cuboid_2d;
+          // Translucent ground footprint (b0..b3)
+          ctx.save();
+          ctx.globalAlpha = 0.22;
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.moveTo(pts[0][0], pts[0][1]);
+          for (let i = 1; i < 4; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+          ctx.closePath();
+          ctx.fill();
+          // Subtle front bumper face highlight (b0, b1, t1, t0)
+          ctx.globalAlpha = 0.14;
+          ctx.beginPath();
+          ctx.moveTo(pts[0][0], pts[0][1]);
+          ctx.lineTo(pts[1][0], pts[1][1]);
+          ctx.lineTo(pts[5][0], pts[5][1]);
+          ctx.lineTo(pts[4][0], pts[4][1]);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+
+          // Crisp 3D perspective wireframe
+          ctx.strokeStyle = color;
+          ctx.lineWidth = lw;
+          ctx.beginPath();
+          // Ground quad
+          ctx.moveTo(pts[0][0], pts[0][1]);
+          for (let i = 1; i < 4; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+          ctx.closePath();
+          // Roof quad
+          ctx.moveTo(pts[4][0], pts[4][1]);
+          for (let i = 5; i < 8; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+          ctx.closePath();
+          // 4 vertical pillars
+          for (let i = 0; i < 4; i++) {
+            ctx.moveTo(pts[i][0], pts[i][1]);
+            ctx.lineTo(pts[i + 4][0], pts[i + 4][1]);
+          }
+          ctx.stroke();
+          // Bold front bumper travel-direction edge (b0 -> b1)
+          ctx.lineWidth = lw + 1.0;
+          ctx.beginPath();
+          ctx.moveTo(pts[0][0], pts[0][1]);
+          ctx.lineTo(pts[1][0], pts[1][1]);
+          ctx.stroke();
+
+          anchorX = Math.min(...pts.map(p => p[0]));
+          anchorY = Math.min(...pts.map(p => p[1]));
+        } else if (boxStyle === "rect") {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = lw;
+          ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+        } else {
+          // Sleek tight HUD corner-brackets + ground contact bar
+          const bw = Math.max(1, x2 - x1), bh = Math.max(1, y2 - y1);
+          const clen = Math.max(5, Math.min(16 * scale, Math.min(bw, bh) * 0.24));
+          const stripH = Math.max(4, Math.min(12 * scale, bh * 0.18));
+          ctx.save();
+          ctx.globalAlpha = 0.20;
+          ctx.fillStyle = color;
+          ctx.fillRect(x1, Math.max(y1, y2 - stripH), bw, stripH);
+          ctx.restore();
+
+          ctx.strokeStyle = color;
+          ctx.lineWidth = lw + 0.5;
+          ctx.beginPath();
+          // TL, TR, BL, BR
+          ctx.moveTo(x1, y1 + clen); ctx.lineTo(x1, y1); ctx.lineTo(x1 + clen, y1);
+          ctx.moveTo(x2 - clen, y1); ctx.lineTo(x2, y1); ctx.lineTo(x2, y1 + clen);
+          ctx.moveTo(x1, y2 - clen); ctx.lineTo(x1, y2); ctx.lineTo(x1 + clen, y2);
+          ctx.moveTo(x2 - clen, y2); ctx.lineTo(x2, y2); ctx.lineTo(x2, y2 - clen);
+          ctx.stroke();
+          ctx.lineWidth = Math.max(1, lw * 0.7);
+          ctx.beginPath();
+          ctx.moveTo(x1 + clen, y2); ctx.lineTo(x2 - clen, y2);
+          ctx.stroke();
+        }
+
+        const label = `#${b.track_id} ${b.class_name} ${b.speed.toFixed(0)}km/h`;
         const tw = ctx.measureText(label).width + padX * 2;
-        const ly = Math.max(pillH, y1);
-        ctx.fillStyle = "rgba(11,16,24,0.80)";
-        ctx.fillRect(x1, ly - pillH, tw, pillH);
+        const lx = Math.max(0, Math.min(fw - tw, anchorX));
+        const ly = Math.max(pillH, anchorY - 1);
+        ctx.fillStyle = "rgba(11,16,24,0.82)";
+        ctx.fillRect(lx, ly - pillH, tw, pillH);
         ctx.fillStyle = color;
-        ctx.fillText(label, x1 + padX, ly - Math.round(3 * scale));
+        ctx.fillText(label, lx + padX, ly - Math.round(3 * scale));
       }
     }
 

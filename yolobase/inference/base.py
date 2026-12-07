@@ -117,17 +117,16 @@ def gpu_decode_yolo11_batch(
         pred = pred[0]
 
     B = int(pred.shape[0])
-    p = pred.float()
 
     # Auto-detect end-to-end NMS-free format (e.g. YOLO26: (B, max_det, 6) = [x1, y1, x2, y2, score, cls])
-    is_e2e = bool(end2end) if end2end is not None else (p.ndim == 3 and p.shape[2] == 6 and p.shape[1] != 6)
+    is_e2e = bool(end2end) if end2end is not None else (pred.ndim == 3 and pred.shape[2] == 6 and pred.shape[1] != 6)
 
     if is_e2e:
-        scores = p[:, :, 4]
-        cls_ids = p[:, :, 5].long()
-        keep_mask = scores >= conf_threshold
+        # Fast FP16/FP32 pre-filter before any .float() conversion; nonzero() preserves ascending b_idx order.
+        keep_mask = pred[:, :, 4] >= conf_threshold
         if class_filter is not None and class_filter.numel() > 0:
-            keep_mask = keep_mask & torch.isin(cls_ids, class_filter)
+            cls_ids_all = pred[:, :, 5].long()
+            keep_mask = keep_mask & torch.isin(cls_ids_all, class_filter)
 
         nz = keep_mask.nonzero(as_tuple=False)
         if nz.numel() == 0:
@@ -135,10 +134,13 @@ def gpu_decode_yolo11_batch(
 
         b_idx = nz[:, 0]
         k_idx = nz[:, 1]
-        xyxy = p[b_idx, k_idx, :4].clone()
-        sel_scores = scores[b_idx, k_idx]
-        sel_cls = cls_ids[b_idx, k_idx]
+        sel = pred[b_idx, k_idx].float()
+        xyxy = sel[:, :4]
+        sel_scores = sel[:, 4]
+        sel_cls = sel[:, 5]
+        already_sorted = True
     else:
+        p = pred.float()
         boxes_xywh = p[:, :4, :].transpose(1, 2)        # (B, A, 4)
         cls_scores = p[:, 4:, :].transpose(1, 2)        # (B, A, nc)
 
@@ -173,7 +175,8 @@ def gpu_decode_yolo11_batch(
         b_idx = b_idx[keep]
         xyxy = xyxy[keep]
         sel_scores = sel_scores[keep]
-        sel_cls = sel_cls[keep]
+        sel_cls = sel_cls[keep].float()
+        already_sorted = False
 
     # Un-letterbox + remap ROI offset back into full original (src_w, src_h) coordinates
     inv_scale = 1.0 / scale
@@ -182,12 +185,14 @@ def gpu_decode_yolo11_batch(
     xyxy[:, 2] = ((xyxy[:, 2] - pad_left) * inv_scale + roi_x1).clamp_(0.0, float(src_w))
     xyxy[:, 3] = ((xyxy[:, 3] - pad_top) * inv_scale + roi_y1).clamp_(0.0, float(src_h))
 
-    order = torch.argsort(b_idx, stable=True)
-    b_idx = b_idx[order]
-    packed = torch.cat(
-        (xyxy[order], sel_scores[order].unsqueeze(1), sel_cls[order].float().unsqueeze(1)),
-        dim=1,
-    )
+    if not already_sorted:
+        order = torch.argsort(b_idx, stable=True)
+        b_idx = b_idx[order]
+        xyxy = xyxy[order]
+        sel_scores = sel_scores[order]
+        sel_cls = sel_cls[order]
+
+    packed = torch.cat((xyxy, sel_scores.unsqueeze(1), sel_cls.unsqueeze(1)), dim=1)
 
     b_cpu = b_idx.cpu().numpy()
     packed_cpu = packed.cpu().numpy().astype(np.float32, copy=False)

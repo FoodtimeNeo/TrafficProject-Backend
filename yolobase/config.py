@@ -30,6 +30,10 @@ class InferenceConfig(BaseModel):
     overlap_postprocess: bool = True
     # Detect every K frames per stream; intermediate frames use C++20 Kalman predict_only()
     detect_stride: int = 1
+    # Reducto-style adaptive motion gating: relax stride on empty/static cameras to save GPU power
+    adaptive_stride: bool = True
+    idle_detect_stride: int = 4
+    idle_motion_thresh: float = 2.0
     # Optional normalized road ROI [x1, y1, x2, y2] in [0, 1] cropped on GPU before resize
     roi: list[float] = Field(default_factory=lambda: [0.0, 0.0, 1.0, 1.0])
     # Optional folder of calibration images for TensorRT INT8 PTQ (falls back to synthetic traffic)

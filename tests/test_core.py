@@ -778,6 +778,91 @@ def test_fused_letterbox_fp16_and_fp32_match_pytorch(dtype):
     assert max_diff < (2e-3 if half else 1e-5), f"Fused letterbox ({dtype}) max_diff={max_diff}"
 
 
+@pytest.mark.parametrize("use_native", [True, False])
+def test_frame_hub_motion_scores_native_and_python(use_native):
+    """Verify Reducto sparse-grid motion score detects static vs moving scenes identically in C++ and Python."""
+    if use_native and not NATIVE_AVAILABLE:
+        pytest.skip("Native extension not built")
+    hub, _ = create_frame_hub(3, 180, 320, 3, use_native=use_native)
+    f_bg = np.full((180, 320, 3), 80, dtype=np.uint8)
+    f_move = f_bg.copy()
+    f_move[40:140, 80:240] = 220
+
+    # Slot 0: first frame -> high motion score (>= 200)
+    hub.push_frame(0, f_bg, 1, 1.0)
+    scores0 = hub.get_motion_scores()
+    assert float(scores0[0]) >= 200.0
+
+    # Slot 0: identical second frame -> zero motion (idle camera!)
+    hub.push_frame(0, f_bg, 2, 1.03)
+    scores1 = hub.get_motion_scores()
+    assert float(scores1[0]) < 0.01
+
+    # Slot 0: moving object enters -> strong positive motion score (> 10)
+    hub.push_frame(0, f_move, 3, 1.06)
+    scores2 = hub.get_motion_scores()
+    assert float(scores2[0]) > 10.0
+
+
+def test_project_fitted_3d_cuboid_and_3d_overlay_render():
+    """Verify 3D perspective cuboid fitting hugs the 2D bbox tightly and renders 3D/corners/rect overlays."""
+    from yolobase.calibration import load_calibrations_from_file, project_fitted_3d_cuboid
+
+    cals = load_calibrations_from_file(BASE_DIR / "configs" / "sandbox_calibration.json", 640, 360)
+    cal = cals["cam23"]
+    assert cal.cam_pos is not None and cal.fx > 0.0
+
+    # Project a realistic ground vehicle position from cam23's BEV homography
+    H = cal.bev_matrix
+    bbox = [240.0, 210.0, 330.0, 265.0]
+    u_a, v_a = 0.5 * (bbox[0] + bbox[2]), bbox[1] + 0.98 * (bbox[3] - bbox[1])
+    g = H.astype(np.float64) @ np.array([u_a, v_a, 1.0])
+    gx, gz = float(g[0] / g[2]), float(g[1] / g[2])
+
+    cuboid = project_fitted_3d_cuboid(cal, bbox, gx, gz, 1.0, 0.25, "Car")
+    assert cuboid is not None and len(cuboid) == 8
+    arr = np.asarray(cuboid, dtype=np.float64)
+    # Fitted cuboid envelope must hug the exact 2D bbox within 0.2 px!
+    assert abs(float(arr[:, 0].min()) - bbox[0]) < 0.2
+    assert abs(float(arr[:, 0].max()) - bbox[2]) < 0.2
+    assert abs(float(arr[:, 1].min()) - bbox[1]) < 0.2
+    assert abs(float(arr[:, 1].max()) - bbox[3]) < 0.2
+
+    # Pedestrians intentionally skip 3D car cuboids and use sleek HUD corner brackets
+    assert project_fitted_3d_cuboid(cal, bbox, gx, gz, 1.0, 0.25, "Person") is None
+
+    # Render all 3 overlay styles non-destructively
+    snap = {
+        "frame_width": 640,
+        "frame_height": 360,
+        "boxes": [
+            {
+                "track_id": 7,
+                "class_id": 1,
+                "class_name": "Car",
+                "confidence": 0.91,
+                "bbox": bbox,
+                "speed": 48.2,
+                "cuboid_2d": cuboid,
+            },
+            {
+                "track_id": 9,
+                "class_id": 0,
+                "class_name": "Person",
+                "confidence": 0.85,
+                "bbox": [100.0, 180.0, 125.0, 240.0],
+                "speed": 4.0,
+            },
+        ],
+    }
+    raw = np.zeros((360, 640, 3), dtype=np.uint8)
+    for style in ("3d", "corners", "rect"):
+        vis = YoloPipeline.draw_boxes_overlay(raw, snap, style=style)
+        assert raw.sum() == 0
+        assert vis.shape == raw.shape and vis.sum() > 20000
+
+
+
 
 
 

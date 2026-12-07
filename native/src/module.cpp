@@ -337,6 +337,15 @@ PYBIND11_MODULE(yolobase_native, m) {
              },
              py::arg("slot_idx"))
         .def("ready_count", &NativeFrameHub::ready_count)
+        .def("get_motion_scores",
+             [](const NativeFrameHub& self) {
+                 auto vec = self.get_motion_scores();
+                 py::array_t<float> out(static_cast<py::ssize_t>(vec.size()));
+                 if (!vec.empty()) {
+                     std::memcpy(out.mutable_data(), vec.data(), vec.size() * sizeof(float));
+                 }
+                 return out;
+             })
         .def("reset_slot", &NativeFrameHub::reset_slot)
         .def("reset_all", &NativeFrameHub::reset_all)
         .def_property_readonly("max_streams", &NativeFrameHub::max_streams)

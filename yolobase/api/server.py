@@ -33,6 +33,8 @@ class ReconfigureRequest(BaseModel):
     precision: Optional[str] = None
     use_cuda_graph: Optional[bool] = None
     detect_stride: Optional[int] = None
+    adaptive_stride: Optional[bool] = None
+    idle_detect_stride: Optional[int] = None
     roi: Optional[list[float]] = None
     model_path: Optional[str] = None
     imgsz: Optional[int] = None
@@ -131,9 +133,13 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
         }
 
     @app.get("/api/v1/streams/{stream_id}/frame.jpg")
-    async def get_frame_jpeg(stream_id: str, overlay: bool = Query(default=False)):
+    async def get_frame_jpeg(
+        stream_id: str,
+        overlay: bool = Query(default=False),
+        style: str = Query(default="3d"),
+    ):
         p = get_pipeline()
-        jpg = await asyncio.to_thread(p.get_preview_jpeg, stream_id, overlay=overlay)
+        jpg = await asyncio.to_thread(p.get_preview_jpeg, stream_id, overlay=overlay, style=style)
         if jpg is None:
             raise HTTPException(status_code=404, detail=f"No frame available for {stream_id}")
         return Response(content=jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
@@ -143,6 +149,7 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
         stream_id: str,
         fps: int = Query(default=15, ge=1, le=30),
         overlay: bool = Query(default=False),
+        style: str = Query(default="3d"),
     ):
         """On-demand MJPEG preview for a single camera (only encodes while viewer is connected)."""
         p = get_pipeline()
@@ -150,7 +157,7 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
 
         async def gen():
             while True:
-                jpg = await asyncio.to_thread(p.get_preview_jpeg, stream_id, overlay=overlay)
+                jpg = await asyncio.to_thread(p.get_preview_jpeg, stream_id, overlay=overlay, style=style)
                 if jpg is not None:
                     yield (
                         b"--frame\r\n"

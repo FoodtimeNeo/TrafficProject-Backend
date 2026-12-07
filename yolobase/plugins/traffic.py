@@ -64,6 +64,8 @@ class TrafficAnalyticsPlugin(BasePlugin):
                             round(o.bbox[2] / fw, 4),
                             round(o.bbox[3] / fh, 4),
                         ]
+                    if o.cuboid_2d is not None:
+                        item["cuboid_2d"] = o.cuboid_2d
                     boxes.append(item)
                 enriched = [
                     {

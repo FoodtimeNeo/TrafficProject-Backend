@@ -24,12 +24,173 @@ import yaml
 
 @dataclass(slots=True)
 class CameraCalibration:
-    """Resolved per-stream geometric calibration ready for NativeStreamEngine."""
+    """Resolved per-stream geometric calibration ready for NativeStreamEngine & 3D cuboid overlay."""
 
     stream_id: str
     bev_matrix: np.ndarray | None = None  # float32 (3, 3): pixel (u, v, 1) -> ground meters (X, Z, w)
     vp_y: float | None = None             # horizon line y-coordinate in pixels
     ground_y: float = 0.0                 # reference ground plane elevation (meters)
+    # Optional 3D pinhole camera basis for tight perspective 3D vehicle cuboid fitting
+    cam_pos: np.ndarray | None = None     # float64 (3,)
+    cam_right: np.ndarray | None = None   # float64 (3,)
+    cam_up: np.ndarray | None = None      # float64 (3,)
+    cam_fwd: np.ndarray | None = None     # float64 (3,)
+    fx: float = 0.0
+    fy: float = 0.0
+    frame_w: int = 0
+    frame_h: int = 0
+
+
+# Typical physical vehicle dimensions (length, width, height) in meters for 3D wireframe fitting.
+# Pedestrians return None so they stay with sleek tight HUD corner-brackets.
+VEHICLE_3D_DIMS: dict[str, tuple[float, float, float] | None] = {
+    "person": None,
+    "car": (4.75, 1.94, 1.58),
+    "van": (5.35, 2.06, 2.04),
+    "bus": (11.20, 2.56, 3.18),
+    "truck": (8.20, 2.50, 3.25),
+    "motorbike": (2.10, 0.85, 1.45),
+    "motorcycle": (2.10, 0.85, 1.45),
+    "bike": (1.80, 0.65, 1.45),
+    "bicycle": (1.80, 0.65, 1.45),
+    "tricycle": (2.70, 1.25, 1.65),
+}
+
+
+def compute_camera_3d_basis(
+    position: Sequence[float],
+    look_at: Sequence[float],
+    width: int,
+    height: int,
+    *,
+    vfov_deg: float | None = None,
+    hfov_deg: float | None = None,
+    fov_scale: float = 1.0,
+    up_axis: Sequence[float] = (0.0, 1.0, 0.0),
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, float]:
+    """Return right-handed Y-up pinhole camera basis (pos, right, up, fwd, fx, fy)."""
+    w_img = float(max(1, int(width)))
+    h_img = float(max(1, int(height)))
+
+    pos = np.asarray(position, dtype=np.float64).reshape(3)
+    tgt = np.asarray(look_at, dtype=np.float64).reshape(3)
+    up_w = np.asarray(up_axis, dtype=np.float64).reshape(3)
+
+    fwd = tgt - pos
+    fwd_norm = float(np.linalg.norm(fwd))
+    if fwd_norm < 1e-9:
+        raise ValueError("camera position and look_at cannot coincide")
+    fwd /= fwd_norm
+
+    right = np.cross(fwd, up_w)
+    r_norm = float(np.linalg.norm(right))
+    if r_norm < 1e-9:
+        raise ValueError("camera viewing axis cannot be parallel to up_axis")
+    right /= r_norm
+    up = np.cross(right, fwd)
+
+    if vfov_deg is not None:
+        v_deg = float(vfov_deg)
+    elif hfov_deg is not None:
+        if abs(fov_scale - 1.0) > 1e-6:
+            v_deg = float(hfov_deg) * float(fov_scale)
+        else:
+            half_h = math.tan(math.radians(float(hfov_deg)) * 0.5)
+            v_deg = math.degrees(2.0 * math.atan(half_h * (h_img / w_img)))
+    else:
+        v_deg = 40.0
+
+    v_deg = max(5.0, min(150.0, v_deg))
+    fy = (h_img * 0.5) / math.tan(math.radians(v_deg) * 0.5)
+    fx = fy
+    return pos, right, up, fwd, fx, fy
+
+
+def project_fitted_3d_cuboid(
+    cal: CameraCalibration | None,
+    bbox: Sequence[float],
+    gx: float,
+    gz: float,
+    hx: float,
+    hz: float,
+    class_name: str,
+) -> list[list[float]] | None:
+    """Project an oriented 3D vehicle cuboid and affinely fit it tightly to the 2D detection bbox.
+
+    Returns 8 image corners `[b0, b1, b2, b3, t0, t1, t2, t3]` where `b0..b3` is the tire-contact
+    ground rectangle (`b0, b1` = front bumper edge along travel heading `(hx, hz)`) and `t0..t3` is
+    the roof rectangle. Returns `None` when uncalibrated, heading unknown, pedestrian, or truncated.
+    """
+    if cal is None or cal.cam_pos is None or cal.cam_fwd is None or cal.fx <= 0.0 or cal.fy <= 0.0:
+        return None
+    dims = VEHICLE_3D_DIMS.get(class_name.strip().lower(), (4.75, 1.94, 1.58))
+    if dims is None:
+        return None
+
+    hnorm = math.hypot(hx, hz)
+    if hnorm < 1e-4:
+        return None
+    hx /= hnorm
+    hz /= hnorm
+    rx, rz = -hz, hx
+
+    x1, y1, x2, y2 = float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])
+    bw, bh = x2 - x1, y2 - y1
+    if bw < 14.0 or bh < 11.0:
+        return None
+
+    hl, hw, vh = dims[0] * 0.5, dims[1] * 0.5, dims[2]
+    cy = float(cal.ground_y)
+    # 8 corners: bottom (b0:FL, b1:FR, b2:RR, b3:RL), top (t0:FL, t1:FR, t2:RR, t3:RL)
+    offsets = (
+        (+hl, -hw, 0.0),
+        (+hl, +hw, 0.0),
+        (-hl, +hw, 0.0),
+        (-hl, -hw, 0.0),
+        (+hl, -hw, vh),
+        (+hl, +hw, vh),
+        (-hl, +hw, vh),
+        (-hl, -hw, vh),
+    )
+
+    pos = cal.cam_pos
+    right = cal.cam_right
+    up = cal.cam_up
+    fwd = cal.cam_fwd
+    half_w = cal.frame_w * 0.5
+    half_h = cal.frame_h * 0.5
+    fx, fy = cal.fx, cal.fy
+
+    us = np.empty(8, dtype=np.float64)
+    vs = np.empty(8, dtype=np.float64)
+    for idx, (dl, dw, dh) in enumerate(offsets):
+        wx = gx + dl * hx + dw * rx - pos[0]
+        wy = cy + dh - pos[1]
+        wz = gz + dl * hz + dw * rz - pos[2]
+        zc = wx * fwd[0] + wy * fwd[1] + wz * fwd[2]
+        if zc <= 2.0:
+            return None
+        xc = wx * right[0] + wy * right[1] + wz * right[2]
+        yc = wx * up[0] + wy * up[1] + wz * up[2]
+        us[idx] = half_w + fx * (xc / zc)
+        vs[idx] = half_h - fy * (yc / zc)
+
+    pu_min, pu_max = float(us.min()), float(us.max())
+    pv_min, pv_max = float(vs.min()), float(vs.max())
+    pw, ph = pu_max - pu_min, pv_max - pv_min
+    if pw < 4.0 or ph < 4.0:
+        return None
+
+    # Reject heavily truncated / mismatched projections (e.g. half-off-screen vehicles)
+    sx = bw / pw
+    sy = bh / ph
+    if sx < 0.38 or sx > 2.60 or sy < 0.38 or sy > 2.60:
+        return None
+
+    # Affine perspective-preserving fit tightly onto the exact detected 2D envelope [x1, y1, x2, y2]
+    u_fit = x1 + (us - pu_min) * sx
+    v_fit = y1 + (vs - pv_min) * sy
+    return [[round(float(u_fit[i]), 1), round(float(v_fit[i]), 1)] for i in range(8)]
 
 
 def compute_bev_from_camera_3d(
@@ -248,7 +409,29 @@ def resolve_camera_calibration(
             fov_scale=fov_scale,
             ground_y=ground_y,
         )
-        return CameraCalibration(stream_id=stream_id, bev_matrix=H_mat, vp_y=vp_y, ground_y=ground_y)
+        pos, right, up, fwd, fx, fy = compute_camera_3d_basis(
+            cam3d["position"],
+            cam3d["look_at"],
+            frame_w,
+            frame_h,
+            vfov_deg=cam3d.get("vfov_deg"),
+            hfov_deg=cam3d.get("hfov_deg"),
+            fov_scale=fov_scale,
+        )
+        return CameraCalibration(
+            stream_id=stream_id,
+            bev_matrix=H_mat,
+            vp_y=vp_y,
+            ground_y=ground_y,
+            cam_pos=pos,
+            cam_right=right,
+            cam_up=up,
+            cam_fwd=fwd,
+            fx=fx,
+            fy=fy,
+            frame_w=int(frame_w),
+            frame_h=int(frame_h),
+        )
 
     # 4. Vanishing-point-only calibration
     if spec.get("vp_y") is not None:
