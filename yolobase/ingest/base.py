@@ -6,11 +6,14 @@ import abc
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable
+from typing import TYPE_CHECKING, Callable, Union
 
 import numpy as np
 
-FrameCallback = Callable[[int, np.ndarray, int, float], None]
+if TYPE_CHECKING:
+    from torch import Tensor
+
+FrameCallback = Callable[[int, Union[np.ndarray, "Tensor"], int, float], None]
 
 
 @dataclass
@@ -21,13 +24,15 @@ class StreamStatus:
     source_type: str
     state: str = "stopped"  # connecting | online | reconnecting | offline | stopped
     source_fps: float = 0.0
+    frames_read: int = 0
     frames_produced: int = 0
+    frames_rate_limited: int = 0
     reconnect_count: int = 0
     last_frame_at: float = 0.0
 
 
 class BaseFrameSource(abc.ABC):
-    """Unified source abstraction pushing BGR uint8 frames to a FrameHub slot."""
+    """Publishes a frame, its monotonic timestamp and sequence number to a hub slot."""
 
     def __init__(self, slot_idx: int, stream_id: str, name: str, width: int, height: int, target_fps: int):
         self.slot_idx = slot_idx
@@ -59,6 +64,9 @@ class BaseFrameSource(abc.ABC):
     @abc.abstractmethod
     def stop(self) -> None:
         """Stop producing frames and release resources."""
+
+    def request_stop(self) -> None:
+        self._stop_event.set()
 
     def _record_produced(self, now: float) -> None:
         with self._lock:

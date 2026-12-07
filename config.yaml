@@ -15,6 +15,10 @@ inference:
   precision: "fp16"
   # Capture static full-batch TensorRT execution into a CUDA Graph for minimal launch overhead
   use_cuda_graph: true
+  # Optional CuPy full-frame letterbox for TensorRT float32 input bindings.
+  fused_preprocess: true
+  # Run tracking and plugins while the next detector batch executes.
+  overlap_postprocess: true
   # Detect every K frames per stream; intermediate frames advance via C++20 Kalman predict_only()
   detect_stride: 1
   # Optional normalized road ROI [x1, y1, x2, y2] (0..1) cropped directly on GPU
@@ -55,12 +59,16 @@ analytics:
   zone_margin: 0.15
 
 ingest:
+  # Optional GPU frame path for limited-range H.264 RTSP with TensorRT.
+  decoder: "opencv"
   # Default test source mode: "synthetic_traffic" | "rtsp" | "video_file"
   mode: "synthetic_traffic"
   num_streams: 30
   fps: 30
   width: 640
   height: 480
+  # FFmpeg decoder threads per RTSP/file stream. null uses the backend default.
+  decoder_threads: null
   # Optional real camera/video definitions (used when mode is "rtsp" or "video_file")
   streams: []
 

@@ -32,8 +32,10 @@
 
 ## 快速启动
 
+在新机器上比较部署方案时，可用 `python scripts/benchmark_deployment.py site-baseline.yaml site-candidate.yaml --seconds 120 --repeats 2 --output deployment.jsonl` 测量现有配置的逐路实际检测 FPS 和全窗口 P95 延迟。配置示例与验收口径见[部署测试交接](TEST_HANDOFF.md#11-在部署机器选择优化项)。
+
 ```powershell
-# 1. 如修改了 C++ 代码，重新编译 MSVC 扩展
+# 1. 首次克隆或修改 C++ 代码后，编译 MSVC 扩展
 python scripts/build_native.py
 
 # 2. 运行单元测试与精度对齐验证
@@ -44,4 +46,7 @@ python scripts/benchmark_suite.py
 
 # 4. 启动后端服务与验证前端（浏览器打开 http://localhost:8080）
 python main.py
+
+# 5. 对接 TrafficProject-Sandbox（30 路 RTSP rtsp://127.0.0.1:8554/cam01..cam30）
+python -c "import uvicorn; from yolobase.config import load_config; from yolobase.api import create_app; uvicorn.run(create_app(load_config('config.sandbox.yaml')), host='0.0.0.0', port=8080)"
 ```

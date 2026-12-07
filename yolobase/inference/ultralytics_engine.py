@@ -22,6 +22,7 @@ class UltralyticsEngine(BaseInferenceEngine):
 
     def __init__(self, model_path: str, **kwargs):
         super().__init__(model_path, **kwargs)
+        self.precision = "fp16" if self.half else "fp32"
         self._model = YOLO(model_path)
         self._model.to(0 if self.device.type == "cuda" else "cpu")
         self.class_names = {int(k): str(v) for k, v in self._model.names.items()}

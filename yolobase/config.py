@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -26,6 +26,8 @@ class InferenceConfig(BaseModel):
     # Precision for TensorRT: "fp16" | "int8" | "fp32"
     precision: str = "fp16"
     use_cuda_graph: bool = True
+    fused_preprocess: bool = True
+    overlap_postprocess: bool = True
     # Detect every K frames per stream; intermediate frames use C++20 Kalman predict_only()
     detect_stride: int = 1
     # Optional normalized road ROI [x1, y1, x2, y2] in [0, 1] cropped on GPU before resize
@@ -44,7 +46,7 @@ class InferenceConfig(BaseModel):
 
 class NativeConfig(BaseModel):
     enabled: bool = True
-    post_workers: int = 4
+    post_workers: int = Field(default=4, ge=1)
 
 
 class TrackingConfig(BaseModel):
@@ -68,14 +70,17 @@ class StreamSpec(BaseModel):
     id: str
     name: str = ""
     url: str = ""
+    decoder: Literal["opencv", "nvdec"] | None = None
 
 
 class IngestConfig(BaseModel):
+    decoder: Literal["opencv", "nvdec"] = "opencv"
     mode: str = "synthetic_traffic"  # "synthetic_traffic" | "rtsp" | "video_file"
     num_streams: int = 30
     fps: int = 30
     width: int = 640
     height: int = 480
+    decoder_threads: int | None = Field(default=None, ge=1)
     streams: list[StreamSpec] = Field(default_factory=list)
 
 

@@ -29,8 +29,11 @@ class PyTorchFastEngine(BaseInferenceEngine):
 
     def __init__(self, model_path: str, **kwargs):
         super().__init__(model_path, **kwargs)
+        self.precision = "fp16" if self.half else "fp32"
         if torch.cuda.is_available():
-            torch.backends.cudnn.benchmark = True
+            # Keep cudnn.benchmark disabled: multi-stream batching produces variable
+            # partial batch sizes, and per-shape cuDNN autotuning stalls inference for >10s.
+            torch.backends.cudnn.benchmark = False
             torch.backends.cuda.matmul.allow_tf32 = True
             torch.backends.cudnn.allow_tf32 = True
 

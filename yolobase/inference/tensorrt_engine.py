@@ -118,7 +118,7 @@ class TensorRTEngine(BaseInferenceEngine):
 
     backend_name = "tensorrt"
 
-    def __init__(self, model_path: str, *, cache_dir: str = "models/cache", **kwargs):
+    def __init__(self, model_path: str, *, cache_dir: str = "models/cache", fused_preprocess=True, **kwargs):
         super().__init__(model_path, **kwargs)
         if not TRT_AVAILABLE:
             raise RuntimeError("TensorRT is not installed in this Python environment.")
@@ -210,6 +210,12 @@ class TensorRTEngine(BaseInferenceEngine):
             (self.max_batch, 3, self._in_h, self._in_w), device=self.device, dtype=self._input_dtype
         )
         self._out_bufs: dict[str, torch.Tensor] = {}
+        self._preprocess = gpu_preprocess_batch
+        if fused_preprocess and self._input_dtype == torch.float32 and self.roi == [0., 0., 1., 1.]:
+            from yolobase.inference.fused_letterbox import make_fused_preprocessor
+
+            self._preprocess = make_fused_preprocessor(self._static_in_buf)
+        self.fused_preprocess_active = self._preprocess is not gpu_preprocess_batch
         for name in self._output_names:
             max_out_shape = tuple(self._context.get_tensor_shape(name))
             self._out_bufs[name] = torch.empty(max_out_shape, device=self.device, dtype=self._output_dtypes[name])
@@ -423,8 +429,11 @@ class TensorRTEngine(BaseInferenceEngine):
 
         t0 = time.perf_counter()
         use_fp16_in = self._input_dtype == torch.float16
+        if batch_u8_cpu.is_cuda:
+            # GPU frame packing and optional stride selection run on the caller's stream.
+            self._cuda_stream.wait_stream(torch.cuda.current_stream(batch_u8_cpu.device))
         with torch.cuda.stream(self._cuda_stream):
-            x, scale, pad_left, pad_top, rx1, ry1 = gpu_preprocess_batch(
+            x, scale, pad_left, pad_top, rx1, ry1 = self._preprocess(
                 batch_u8_cpu,
                 count,
                 device=self.device,
@@ -437,7 +446,8 @@ class TensorRTEngine(BaseInferenceEngine):
 
             if count == self.max_batch and self._cuda_graph is not None:
                 # Zero-overhead CUDA Graph replay on static full-batch buffers
-                self._static_in_buf.copy_(x)
+                if self._static_in_buf.data_ptr() != x.data_ptr():
+                    self._static_in_buf.copy_(x)
                 self._cuda_graph.replay()
                 primary_view = self._out_bufs[self._primary_output]
             else:

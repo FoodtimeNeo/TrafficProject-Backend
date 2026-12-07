@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import threading
 import time
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import MagicMock
 
+import cv2
 import numpy as np
 import pytest
 import torch
 
-from yolobase.config import BASE_DIR
+from yolobase.config import BASE_DIR, AppConfig, StreamSpec
 from yolobase.inference import (
     TRT_AVAILABLE,
     PyTorchFastEngine,
@@ -19,6 +23,166 @@ from yolobase.inference import (
 )
 from yolobase.ingest import SyntheticTrafficPool
 from yolobase.native import NATIVE_AVAILABLE, NATIVE_COMPILER, create_frame_hub, create_stream_engine
+from yolobase.pipeline import YoloPipeline
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA frame hub")
+def test_nv12_cuda_pack_matches_cpu_and_preserves_latest_slot_order():
+    av = pytest.importorskip("av")
+    pytest.importorskip("cupy")
+    from yolobase.ingest.cuda_frames import CudaFrameHub
+
+    h, w = 108, 192
+    rng = np.random.default_rng(31)
+    raw = rng.integers(16, 236, (h + h // 2, w), dtype=np.uint8)
+    cpu = av.VideoFrame.from_ndarray(raw, format="nv12").reformat(format="yuv420p")
+    expected = cv2.resize(cpu.to_ndarray(format="bgr24"), (128, 72), interpolation=cv2.INTER_AREA)
+    hub = CudaFrameHub(3, 72, 128)
+    surface = torch.from_numpy(raw).cuda()
+    hub.push_frame(2, torch.zeros_like(surface), 3, 1.0)
+    hub.push_frame(1, surface, 4, 2.0)
+    hub.push_frame(2, surface, 5, 3.0)
+    assert hub.ready_count() == 2
+    preview, fid, _ = hub.read_latest(2)
+    np.testing.assert_array_equal(preview, expected)
+    assert fid == 5 and hub.ready_count() == 2
+
+    destination = torch.empty((1, 72, 128, 3), dtype=torch.uint8, device="cuda")
+    for slot, fid, stamp in [(2, 5, 3.0), (1, 4, 2.0)]:
+        count, slots, fids, ts = hub.pack_batch(destination, 1)
+        assert (count, slots.tolist(), fids.tolist(), ts.tolist()) == (1, [slot], [fid], [stamp])
+        np.testing.assert_array_equal(destination[0].cpu().numpy(), expected)
+    assert hub.ready_count() == 0
+
+    # Software-decoded CPU images and NVDEC surfaces may share a single TRT batch.
+    host_bgr = np.ascontiguousarray(255 - expected)
+    hub.push_frame(0, host_bgr, 6, 4.0)
+    hub.push_frame(2, surface, 7, 5.0)
+    mixed = torch.empty((2, 72, 128, 3), dtype=torch.uint8, device="cuda")
+    count, slots, _, _ = hub.pack_batch(mixed, 2)
+    assert count == 2 and slots.tolist() == [0, 2]
+    np.testing.assert_array_equal(mixed.cpu().numpy(), np.stack((host_bgr, expected)))
+
+
+def test_nvdec_mode_rejects_incompatible_service_config():
+    cfg = AppConfig()
+    cfg.ingest.decoder = "nvdec"
+    with pytest.raises(ValueError, match="requires RTSP"):
+        YoloPipeline(cfg).start()
+
+
+def test_nvdec_limits_by_presentation_time_across_bursts_and_reconnects():
+    from yolobase.ingest.nvdec_source import MediaPublishClock
+
+    for input_fps in (30, 60):
+        clock = MediaPublishClock(30)
+        accepted = sum(clock.accept(i-12, 1/input_fps, 10+(i//8)*8/input_fps)
+                       for i in range(5*input_fps))
+        assert abs(accepted - 150) <= 1
+        assert clock.accept(-12, 1/input_fps, 20)
+    clock = MediaPublishClock(30)
+    assert sum(clock.accept(None, 0, 10+i/60) for i in range(300)) in (150, 151)
+
+
+@pytest.mark.parametrize("mode", ["rtsp", "video_file"])
+@pytest.mark.parametrize("thread_limit", [None, 1])
+def test_decoder_threads_reach_ffmpeg_open(monkeypatch, mode, thread_limit):
+    cfg = AppConfig()
+    cfg.ingest.mode = mode
+    cfg.ingest.decoder_threads = thread_limit
+    cfg.ingest.streams = [StreamSpec(id="cam1", url="example")]
+    pipeline = YoloPipeline(cfg)
+    pipeline._init_sources(1, 640, 480, 30)
+
+    capture = MagicMock()
+    monkeypatch.setattr(cv2, "VideoCapture", capture)
+    assert pipeline._custom_sources[0]._open() is capture.return_value
+    url, backend, *options = capture.call_args.args
+    assert (url, backend) == ("example", cv2.CAP_FFMPEG)
+    pairs = dict(zip(options[0][::2], options[0][1::2])) if options else {}
+    assert pairs.get(cv2.CAP_PROP_N_THREADS) == thread_limit
+    if mode == "rtsp":
+        assert pairs[cv2.CAP_PROP_READ_TIMEOUT_MSEC] == 5000
+
+
+@pytest.mark.skipif(not NATIVE_AVAILABLE, reason="Native extension required for threaded tracking")
+@pytest.mark.parametrize("strided", [False, True])
+def test_parallel_tracker_matches_serial_with_partial_and_repeated_slots(strided):
+    from yolobase.native.parallel import track_batch
+
+    serial, _ = create_stream_engine(max_streams=4)
+    parallel, _ = create_stream_engine(max_streams=4)
+    batches = [[3, 1, 0, 2], [1], [0, 1, 0], [3, 2, 1], [2, 3, 0, 1]]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for step, batch in enumerate(batches):
+            slots = np.array(batch, dtype=np.int32)
+            times = 100.0 + step + np.arange(len(batch), dtype=np.float64) * 0.01
+            counts = np.array([(slot + step) % 3 for slot in slots], dtype=np.int32)
+            offsets = np.zeros(len(batch) + 1, dtype=np.int32)
+            np.cumsum(counts, out=offsets[1:])
+            rows = [[j * 50 + step, 10, j * 50 + step + 20, 40, 0.9, 1] for count in counts for j in range(count)]
+            dets = np.asarray(rows, dtype=np.float32).reshape(-1, 6)
+            flags = np.asarray(slots % 2 == step % 2, np.uint8) if strided else None
+            expected = (serial.process_batch_with_flags(slots, times, offsets, dets, flags)
+                        if strided else serial.process_batch(slots, times, offsets, dets))
+            actual = track_batch(parallel, pool, 2, slots, times, offsets, dets, flags)
+            for got, want in zip(actual, expected):
+                np.testing.assert_array_equal(got, want)
+
+
+def test_rtsp_publish_clock_handles_jitter_fast_source_and_outage():
+    from yolobase.ingest.rtsp_source import PublishClock
+
+    for input_fps in (15, 25, 30, 60):
+        clock = PublishClock(1 / 30)
+        arrivals = 100 + np.arange(10 * input_fps) / input_fps
+        arrivals[::2] += 0.003
+        assert abs(sum(clock.accept(t) for t in arrivals) - 10 * min(30, input_fps)) <= 1
+        assert sum(clock.accept(200.0) for _ in range(30)) <= 2
+
+
+def test_postprocess_overlaps_next_batch_and_drains_in_order(monkeypatch):
+    pipe = YoloPipeline(AppConfig(), plugins=[])
+    first_post_started = threading.Event()
+    second_batch_ready = threading.Event()
+    completed = []
+
+    def detect():
+        yield 0
+        assert first_post_started.wait(2)
+        second_batch_ready.set()
+        yield 1
+
+    def post(batch, pool, workers):
+        if batch == 0:
+            first_post_started.set()
+            assert second_batch_ready.wait(2)
+        completed.append(batch)
+
+    monkeypatch.setattr(pipe, "_detected_batches", detect)
+    monkeypatch.setattr(pipe, "_complete_batch", post)
+    pipe._inference_loop()
+    assert completed == [0, 1]
+
+
+def test_rtsp_read_counters_include_frames_skipped_before_resize(monkeypatch):
+    from yolobase.ingest.rtsp_source import OpenCVStreamSource
+
+    src = OpenCVStreamSource(0, "cam1", "cam1", "unused", width=16, height=16)
+    cap = MagicMock()
+    cap.read.return_value = (True, np.zeros((16, 16, 3), np.uint8))
+    monkeypatch.setattr(src, "_open", lambda: cap)
+    arrivals = iter([100.0, 100.02, 100.021, 100.07])
+    monkeypatch.setattr(time, "perf_counter", lambda: next(arrivals))
+
+    def publish(slot, frame, frame_id, timestamp):
+        if frame_id == 3:
+            src._stop_event.set()
+
+    src._run(publish)
+    status = src.get_status()
+    assert (status.frames_read, status.frames_rate_limited, status.frames_produced) == (4, 1, 3)
+    cap.release.assert_called_once()
 
 
 def _box_iou_matrix(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -32,17 +196,18 @@ def _box_iou_matrix(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return inter / (area_a[:, None] + area_b[None, :] - inter + 1e-6)
 
 
-def test_msvc_native_coexistence_with_torch_and_scipy():
-    """Verify MSVC C++20 extension loads cleanly alongside torch, torchvision, cv2, scipy, tensorrt."""
+def test_native_coexistence_with_torch_and_scipy():
+    """Load the native extension alongside the inference dependencies."""
     assert NATIVE_AVAILABLE, "yolobase_native must be compiled and loadable"
-    assert NATIVE_COMPILER == "MSVC", f"Expected MSVC compiler on Windows, got {NATIVE_COMPILER}"
+    if sys.platform == "win32":
+        assert NATIVE_COMPILER == "MSVC", f"Expected MSVC compiler on Windows, got {NATIVE_COMPILER}"
 
     import cv2  # noqa: F401
     import scipy.optimize  # noqa: F401
     import torchvision  # noqa: F401
     from yolobase.native import yolobase_native
 
-    assert yolobase_native.COMPILER == "MSVC"
+    assert yolobase_native.COMPILER == NATIVE_COMPILER
 
 
 def test_native_frame_hub_concurrent_30_streams():
