@@ -831,6 +831,10 @@ def test_project_fitted_3d_cuboid_and_3d_overlay_render():
     # Pedestrians intentionally skip 3D car cuboids and use sleek HUD corner brackets
     assert project_fitted_3d_cuboid(cal, bbox, gx, gz, 1.0, 0.25, "Person") is None
 
+    # Edge-clipped vehicles touching frame border must gracefully fall back to HUD corners (no warped 3D box!)
+    edge_bbox = [575.0, 290.0, 639.0, 359.0]
+    assert project_fitted_3d_cuboid(cal, edge_bbox, gx, gz, 1.0, 0.25, "Truck") is None
+
     # Render all 3 overlay styles non-destructively
     snap = {
         "frame_width": 640,

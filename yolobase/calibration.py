@@ -140,6 +140,17 @@ def project_fitted_3d_cuboid(
     if bw < 14.0 or bh < 11.0:
         return None
 
+    # Vehicles clipped by the frame border cannot be validly fitted to a full unclipped 3D cuboid
+    # (squeezing a 10m truck into a half-visible edge slice distorts perspective); fall back cleanly to HUD corners.
+    edge_margin = max(4.0, 0.012 * min(float(cal.frame_w), float(cal.frame_h)))
+    if (
+        x1 <= edge_margin
+        or y1 <= edge_margin
+        or x2 >= (float(cal.frame_w) - edge_margin)
+        or y2 >= (float(cal.frame_h) - edge_margin)
+    ):
+        return None
+
     hl, hw, vh = dims[0] * 0.5, dims[1] * 0.5, dims[2]
     cy = float(cal.ground_y)
     # 8 corners: bottom (b0:FL, b1:FR, b2:RR, b3:RL), top (t0:FL, t1:FR, t2:RR, t3:RL)
@@ -182,10 +193,13 @@ def project_fitted_3d_cuboid(
     if pw < 4.0 or ph < 4.0:
         return None
 
-    # Reject heavily truncated / mismatched projections (e.g. half-off-screen vehicles)
+    # Reject truncated, misaligned-yaw, or aspect-sheared projections (preserve true 3D vehicle proportions)
     sx = bw / pw
     sy = bh / ph
-    if sx < 0.38 or sx > 2.60 or sy < 0.38 or sy > 2.60:
+    if sx < 0.50 or sx > 2.05 or sy < 0.50 or sy > 2.05:
+        return None
+    aspect_warp = sx / max(sy, 1e-6)
+    if aspect_warp < 0.58 or aspect_warp > 1.72:
         return None
 
     # Affine perspective-preserving fit tightly onto the exact detected 2D envelope [x1, y1, x2, y2]

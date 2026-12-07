@@ -838,6 +838,14 @@ class YoloPipeline:
                 bbox = [float(f_row[0]), float(f_row[1]), float(f_row[2]), float(f_row[3])]
                 cuboid_2d = None
                 if H_mat is not None and h_map is not None:
+                    # Skip heading update while bbox is clipped by frame border (prevents edge-slide yaw bias)
+                    edge_m = max(4.0, 0.012 * min(float(cal.frame_w), float(cal.frame_h)))
+                    is_clipped = (
+                        bbox[0] <= edge_m
+                        or bbox[1] <= edge_m
+                        or bbox[2] >= (float(cal.frame_w) - edge_m)
+                        or bbox[3] >= (float(cal.frame_h) - edge_m)
+                    )
                     u_a = 0.5 * (bbox[0] + bbox[2])
                     v_a = bbox[1] + anchor_y_ratio * (bbox[3] - bbox[1])
                     gw = float(H_mat[2, 0] * u_a + H_mat[2, 1] * v_a + H_mat[2, 2])
@@ -846,30 +854,36 @@ class YoloPipeline:
                         gz = float(H_mat[1, 0] * u_a + H_mat[1, 1] * v_a + H_mat[1, 2]) / gw
                         prev = h_map.get(tid)
                         if prev is None:
-                            h_map[tid] = (gx, gz, 0.0, 0.0, ts_b)
+                            if not is_clipped:
+                                h_map[tid] = (gx, gz, 0.0, 0.0, ts_b)
                             hx, hz = 0.0, 0.0
                         else:
                             rgx, rgz, hx, hz, _ = prev
-                            dx, dz = gx - rgx, gz - rgz
-                            dist = math.hypot(dx, dz)
-                            if 0.45 <= dist <= 18.0:
-                                nhx, nhz = dx / dist, dz / dist
-                                if hx != 0.0 or hz != 0.0:
-                                    # Smooth EMA heading update along trajectory
-                                    ex = 0.72 * hx + 0.28 * nhx
-                                    ez = 0.72 * hz + 0.28 * nhz
-                                    en = math.hypot(ex, ez)
-                                    if en > 1e-4:
-                                        hx, hz = ex / en, ez / en
+                            if is_clipped:
+                                h_map[tid] = (rgx, rgz, hx, hz, ts_b)
+                            else:
+                                dx, dz = gx - rgx, gz - rgz
+                                dist = math.hypot(dx, dz)
+                                # Require >=1.2m initial run before locking heading (avoids 2px jitter yaw error!)
+                                min_step = 1.20 if (hx == 0.0 and hz == 0.0) else 0.65
+                                if min_step <= dist <= 18.0:
+                                    nhx, nhz = dx / dist, dz / dist
+                                    if hx != 0.0 or hz != 0.0:
+                                        # Smooth EMA heading update along trajectory
+                                        ex = 0.75 * hx + 0.25 * nhx
+                                        ez = 0.75 * hz + 0.25 * nhz
+                                        en = math.hypot(ex, ez)
+                                        if en > 1e-4:
+                                            hx, hz = ex / en, ez / en
+                                        else:
+                                            hx, hz = nhx, nhz
                                     else:
                                         hx, hz = nhx, nhz
+                                    h_map[tid] = (gx, gz, hx, hz, ts_b)
                                 else:
-                                    hx, hz = nhx, nhz
-                                h_map[tid] = (gx, gz, hx, hz, ts_b)
-                            else:
-                                # Stopped or small jitter: keep persisted travel heading!
-                                h_map[tid] = (rgx, rgz, hx, hz, ts_b)
-                        if hx != 0.0 or hz != 0.0:
+                                    # Stopped or small jitter: keep persisted travel heading!
+                                    h_map[tid] = (rgx, rgz, hx, hz, ts_b)
+                        if (not is_clipped) and (hx != 0.0 or hz != 0.0):
                             cuboid_2d = project_fitted_3d_cuboid(cal, bbox, gx, gz, hx, hz, cname)
                 objs.append(
                     TrackedObject(
