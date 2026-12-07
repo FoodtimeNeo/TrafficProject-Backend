@@ -862,6 +862,72 @@ def test_project_fitted_3d_cuboid_and_3d_overlay_render():
         assert vis.shape == raw.shape and vis.sum() > 20000
 
 
+def test_hybrid_cv_verifier_and_low_freq_transformer_auditor():
+    """Verify selective BG non-fading, horizon FP filter, BEV soft-rescue, blob-rescue, and slow-tier auditor."""
+    from yolobase.calibration import load_calibrations_from_file
+    from yolobase.hybrid_cv import HybridMotionVerifier, LowFreqTransformerAuditor
+
+    cals = load_calibrations_from_file(BASE_DIR / "configs" / "sandbox_calibration.json", 640, 360)
+    cal = cals["cam23"]
+    verifier = HybridMotionVerifier(
+        num_streams=2,
+        frame_w=640,
+        frame_h=360,
+        conf_threshold=0.28,
+        soft_conf_threshold=0.12,
+        enable_blob_rescue=True,
+    )
+
+    bg_frame = np.full((360, 640, 3), 110, dtype=np.uint8)
+    empty = np.empty((0, 6), dtype=np.float32)
+    # Warm up background model on 5 empty frames
+    for _ in range(5):
+        verifier.verify_and_rescue(0, bg_frame, empty, cal=cal)
+
+    # Frame with a structured vehicle at road level (below horizon, ~2.0m physical width on cam23)
+    veh_frame = bg_frame.copy()
+    cv2.rectangle(veh_frame, (260, 220), (324, 260), (220, 220, 225), -1)
+    cv2.rectangle(veh_frame, (268, 226), (316, 240), (35, 35, 45), -1)  # dark windshield edge structure
+    cv2.rectangle(veh_frame, (264, 250), (278, 260), (20, 20, 20), -1)  # front tire
+
+    # 1. Sky false positive above horizon must be filtered; weak road car (conf=0.16) must be rescued!
+    dets_in = np.array(
+        [
+            [200.0, 5.0, 240.0, 35.0, 0.85, 1.0],      # above vp_y -> impossible sky FP
+            [260.0, 220.0, 324.0, 260.0, 0.16, 1.0],   # weak YOLO candidate on real foreground car -> soft rescue!
+        ],
+        dtype=np.float32,
+    )
+    out = verifier.verify_and_rescue(0, veh_frame, dets_in, cal=cal)
+    assert verifier.stats.horizon_filtered == 1
+    assert verifier.stats.soft_rescued == 1
+    assert len(out) == 1 and float(out[0, 4]) >= 0.28
+
+    # 2. Pure traditional foreground blob rescue (0 YOLO dets for 2 consecutive frames -> rescued!)
+    verifier.verify_and_rescue(0, veh_frame, empty, cal=cal)  # 1st frame registers blob + audit hint
+    assert verifier.pop_priority_audit_slot() == 0
+    out_blob = verifier.verify_and_rescue(0, veh_frame, empty, cal=cal)  # 2nd persistent frame rescues blob!
+    assert verifier.stats.blob_rescued >= 1
+    assert len(out_blob) == 1
+
+    # 3. Low-frequency Transformer auditor asynchronously injects entering vehicle into fast loop
+    injected = np.array([[120.0, 225.0, 190.0, 270.0, 0.78, 1.0]], dtype=np.float32)
+    auditor = LowFreqTransformerAuditor(
+        num_streams=1,
+        interval_s=0.05,
+        detector_fn=lambda _fr: injected,
+    )
+    auditor.start(lambda _slot: veh_frame, lambda: 0)
+    time.sleep(0.15)
+    auditor.stop()
+    assert auditor.audits_completed >= 1
+    extra = auditor.consume_slot_dets(0)
+    assert extra is not None and len(extra) == 1
+    merged = verifier.verify_and_rescue(0, bg_frame, empty, cal=cal, extra_audit_dets=extra)
+    assert len(merged) == 1 and verifier.stats.transformer_rescued == 1
+
+
+
 
 
 

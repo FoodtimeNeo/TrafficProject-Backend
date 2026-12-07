@@ -54,6 +54,7 @@ VEHICLE_3D_DIMS: dict[str, tuple[float, float, float] | None] = {
     "bike": (1.80, 0.65, 1.45),
     "bicycle": (1.80, 0.65, 1.45),
     "tricycle": (2.70, 1.25, 1.65),
+    "twowheeler": (2.05, 0.80, 1.45),
 }
 
 

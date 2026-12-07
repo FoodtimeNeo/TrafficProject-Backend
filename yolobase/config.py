@@ -102,6 +102,23 @@ class PreviewConfig(BaseModel):
     max_fps: int = 20
 
 
+class HybridCVConfig(BaseModel):
+    """Traditional CV (Selective BG + BEV Geometry) + Optional Low-Freq Transformer Auditor."""
+
+    enabled: bool = False
+    soft_conf_threshold: float = 0.12
+    bg_alpha: float = 0.02
+    fg_diff_thresh: float = 20.0
+    enable_blob_rescue: bool = False
+    car_class_id: int = 1
+    truck_class_id: int = 3
+    transformer_audit_enabled: bool = False
+    transformer_model_path: str = ""
+    transformer_device: str = "cpu"  # "cpu" (system RAM, 0 MB VRAM) | "cuda" (VRAM FP16) | "auto"
+    transformer_interval_s: float = 1.0
+    transformer_conf_threshold: float = 0.35
+
+
 class AppConfig(BaseModel):
     server: ServerConfig = Field(default_factory=ServerConfig)
     inference: InferenceConfig = Field(default_factory=InferenceConfig)
@@ -110,6 +127,7 @@ class AppConfig(BaseModel):
     analytics: AnalyticsConfig = Field(default_factory=AnalyticsConfig)
     ingest: IngestConfig = Field(default_factory=IngestConfig)
     preview: PreviewConfig = Field(default_factory=PreviewConfig)
+    hybrid_cv: HybridCVConfig = Field(default_factory=HybridCVConfig)
 
     def resolve_path(self, rel_or_abs: str) -> Path:
         p = Path(rel_or_abs)

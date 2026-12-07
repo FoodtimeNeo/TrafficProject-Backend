@@ -31,6 +31,7 @@ from yolobase.calibration import (
     resolve_camera_calibration,
 )
 from yolobase.config import AppConfig
+from yolobase.hybrid_cv import HybridMotionVerifier, LowFreqTransformerAuditor
 from yolobase.inference import (
     MODELOPT_AVAILABLE,
     TRT_AVAILABLE,
@@ -94,6 +95,10 @@ class PipelineMetrics:
     cycle_ms: float = 0.0
     frame_age_p95_ms: float = 0.0
     fused_preprocess_active: bool = False
+    hybrid_cv_active: bool = False
+    hybrid_soft_rescued: int = 0
+    hybrid_blob_rescued: int = 0
+    hybrid_horizon_filtered: int = 0
     ingest_decoder: str = "opencv"
     total_frames_processed: int = 0
     total_detections: int = 0
@@ -135,6 +140,8 @@ class YoloPipeline:
         self._slot_phase: list[int] = []
         self._stream_cals: list[Optional[CameraCalibration]] = []
         self._track_headings: list[dict[int, tuple[float, float, float, float, float]]] = []
+        self._hybrid_verifier: Optional[HybridMotionVerifier] = None
+        self._transformer_auditor: Optional[LowFreqTransformerAuditor] = None
 
         self._metrics_lock = threading.Lock()
         self._stream_frame_counts: list[int] = []
@@ -254,6 +261,14 @@ class YoloPipeline:
             model_path = str(cfg.resolve_path(cfg.inference.model_path))
             cache_dir = str(cfg.resolve_path(cfg.inference.engine_cache_dir))
             calib_dir = str(cfg.resolve_path(cfg.inference.calib_dir)) if cfg.inference.calib_dir else ""
+            # When Hybrid CV verification is enabled, decode down to soft_conf_threshold in the
+            # same single GPU pass so Traditional CV + BEV geometry can rescue weak candidates at 0 GPU cost!
+            hcfg = cfg.hybrid_cv
+            engine_conf = (
+                min(float(cfg.inference.conf_threshold), float(hcfg.soft_conf_threshold))
+                if hcfg.enabled
+                else float(cfg.inference.conf_threshold)
+            )
             self._gpu_engine = create_inference_engine(
                 cfg.inference.backend,
                 model_path,
@@ -265,7 +280,7 @@ class YoloPipeline:
                 roi=cfg.inference.roi,
                 calib_dir=calib_dir,
                 calib_images=cfg.inference.calib_images,
-                conf_threshold=cfg.inference.conf_threshold,
+                conf_threshold=engine_conf,
                 iou_threshold=cfg.inference.iou_threshold,
                 max_det=cfg.inference.max_det,
                 max_batch=gpu_max_batch if (detect_stride == 1 or use_selected_pack) else pack_cap,
@@ -275,6 +290,33 @@ class YoloPipeline:
                 fused_preprocess=cfg.inference.fused_preprocess,
             )
             self._gpu_engine.warmup(batch_size=gpu_max_batch)
+
+            self._hybrid_verifier = None
+            self._transformer_auditor = None
+            if hcfg.enabled:
+                self._hybrid_verifier = HybridMotionVerifier(
+                    num_streams=n_streams,
+                    frame_w=w,
+                    frame_h=h,
+                    conf_threshold=float(cfg.inference.conf_threshold),
+                    soft_conf_threshold=float(hcfg.soft_conf_threshold),
+                    bg_alpha=float(hcfg.bg_alpha),
+                    fg_diff_thresh=float(hcfg.fg_diff_thresh),
+                    enable_blob_rescue=bool(hcfg.enable_blob_rescue),
+                    anchor_y_ratio=float(cfg.analytics.anchor_y_ratio),
+                    car_class_id=int(hcfg.car_class_id),
+                    truck_class_id=int(hcfg.truck_class_id),
+                )
+                if hcfg.transformer_audit_enabled and hcfg.transformer_model_path:
+                    t_path = str(cfg.resolve_path(hcfg.transformer_model_path))
+                    self._transformer_auditor = LowFreqTransformerAuditor(
+                        num_streams=n_streams,
+                        model_path=t_path,
+                        device=str(hcfg.transformer_device),
+                        interval_s=float(hcfg.transformer_interval_s),
+                        conf_threshold=float(hcfg.transformer_conf_threshold),
+                        imgsz=cfg.inference.imgsz,
+                    )
 
             with self._preview_cache_lock:
                 self._preview_cache.clear()
@@ -324,6 +366,14 @@ class YoloPipeline:
                 self._sim_pool.start(self._on_frame)
             for src in self._custom_sources:
                 src.start(self._on_frame)
+            if self._transformer_auditor is not None and self._hub is not None:
+                def _audit_frame(slot_idx: int) -> Optional[np.ndarray]:
+                    if self._hub is None or not self._running:
+                        return None
+                    fr, fid, _ = self._hub.read_latest(slot_idx)
+                    return fr if (fr is not None and fid >= 0) else None
+                prio_fn = self._hybrid_verifier.pop_priority_audit_slot if self._hybrid_verifier else None
+                self._transformer_auditor.start(_audit_frame, prio_fn)
 
             logger.info(
                 "YoloPipeline started: streams=%d, pack=%d, stride=%d, backend=%s(%s), cuda_graph=%s, roi=%s",
@@ -347,6 +397,11 @@ class YoloPipeline:
             for src in self._custom_sources:
                 src.stop()
             self._custom_sources.clear()
+
+            if self._transformer_auditor is not None:
+                self._transformer_auditor.stop()
+                self._transformer_auditor = None
+            self._hybrid_verifier = None
 
             if self._infer_thread is not None:
                 self._infer_thread.join()
@@ -725,6 +780,34 @@ class YoloPipeline:
         t_cycle0, t_pack1 = batch.started, batch.packed
         class_names = self._gpu_engine.class_names
         t_trk0 = time.perf_counter()
+
+        # Optional Traditional CV + BEV Geometry Hybrid Verifier & Slow-Tier Transformer Merger
+        # Runs overlapped with the next GPU batch when overlap_postprocess=True (~0.5-1.0 ms CPU).
+        verifier = self._hybrid_verifier
+        if verifier is not None and self._hub is not None and not isinstance(self._hub, CudaFrameHub):
+            new_offsets = np.zeros(count + 1, dtype=np.int32)
+            chunks: list[np.ndarray] = []
+            pos = 0
+            auditor = self._transformer_auditor
+            for b in range(count):
+                slot = int(slots[b])
+                s_d, e_d = int(full_offsets[b]), int(full_offsets[b + 1])
+                if predict_flags is not None and predict_flags[b] != 0:
+                    new_offsets[b + 1] = pos
+                    continue
+                slice_dets = full_dets[s_d:e_d]
+                fr, fid_r, _ = self._hub.read_latest(slot)
+                frame_bgr = fr if (fr is not None and fid_r >= 0) else None
+                cal = self._stream_cals[slot] if slot < len(self._stream_cals) else None
+                extra_dets = auditor.consume_slot_dets(slot) if auditor is not None else None
+                verified = verifier.verify_and_rescue(slot, frame_bgr, slice_dets, cal=cal, extra_audit_dets=extra_dets)
+                if len(verified) > 0:
+                    chunks.append(verified)
+                    pos += len(verified)
+                new_offsets[b + 1] = pos
+            full_offsets = new_offsets
+            full_dets = np.vstack(chunks).astype(np.float32, copy=False) if chunks else np.empty((0, 6), dtype=np.float32)
+
         out_offsets, items_f32, items_i32, summaries = track_batch(
             self._stream_engine, pool, workers, slots, timestamps, full_offsets, full_dets, predict_flags
         )
@@ -917,6 +1000,7 @@ class YoloPipeline:
             "bike": (191, 212, 45),       # #2dd4bf teal
             "bicycle": (191, 212, 45),
             "tricycle": (153, 72, 236),   # #ec4899 magenta
+            "twowheeler": (21, 204, 250), # #facc15 yellow
         }
         fallback_palette = (
             (166, 226, 52),
@@ -1109,6 +1193,10 @@ class YoloPipeline:
                 frame_age_p95_ms=round(float(np.percentile(self._frame_age_ms, 95)), 2) if self._frame_age_ms else 0.0,
                 ingest_decoder=self._decoder_name,
                 fused_preprocess_active=getattr(self._gpu_engine, "fused_preprocess_active", False),
+                hybrid_cv_active=self._hybrid_verifier is not None,
+                hybrid_soft_rescued=self._hybrid_verifier.stats.soft_rescued if self._hybrid_verifier else 0,
+                hybrid_blob_rescued=self._hybrid_verifier.stats.blob_rescued if self._hybrid_verifier else 0,
+                hybrid_horizon_filtered=self._hybrid_verifier.stats.horizon_filtered if self._hybrid_verifier else 0,
                 total_frames_processed=self._lifetime_frames,
                 total_detections=self._lifetime_dets,
                 gpu_name=self._gpu_name,

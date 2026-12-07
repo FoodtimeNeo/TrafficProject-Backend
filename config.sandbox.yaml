@@ -8,7 +8,7 @@ server:
 
 inference:
   backend: "tensorrt"
-  model_path: "models/road8_yolo26s_tight.pt"
+  model_path: "models/road5_yolo26s_tight.pt"
   imgsz: 640
   half: true
   precision: "fp16"
@@ -28,8 +28,25 @@ inference:
   batch_size: 30
   batch_collect_ms: 0.0
   engine_cache_dir: "models/cache"
-  # 8-class road_8cls taxonomy (Person, Car, Van, Bus, Truck, MotorBike, Bike, Tricycle)
+  # 5-class core traffic taxonomy (0:Person, 1:Car, 2:Bus, 3:Truck, 4:TwoWheeler)
   class_filter: []
+
+hybrid_cv:
+  enabled: true
+  soft_conf_threshold: 0.14
+  bg_alpha: 0.02
+  fg_diff_thresh: 20.0
+  # Keep pure unguided blob rescue opt-in to avoid bus cast-shadow ghosts; soft-conf + BEV rescue stays active!
+  enable_blob_rescue: false
+  car_class_id: 1
+  truck_class_id: 3
+  # Optional Slow-Fast Low-Frequency Transformer Auditor (e.g. models/rtdetr-l.pt)
+  # transformer_device: "cpu" (system RAM, 0 MB VRAM) | "cuda" (FP16 VRAM) | "auto"
+  transformer_audit_enabled: false
+  transformer_model_path: ""
+  transformer_device: "auto"
+  transformer_interval_s: 1.0
+  transformer_conf_threshold: 0.35
 
 native:
   enabled: true
