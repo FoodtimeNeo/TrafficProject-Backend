@@ -979,6 +979,67 @@ def test_track_class_voting_prevents_flicker_and_allows_true_correction(use_nati
     assert transitions <= 1
 
 
+def test_hybrid_cv_cross_class_dedup_and_3d_size_car_truck_guard():
+    """Verify end2end cross-class dedup and 3D physical-size prior stop Cars from being labeled Truck."""
+    from yolobase.calibration import load_calibrations_from_file
+    from yolobase.hybrid_cv import HybridMotionVerifier, estimate_3d_box_dimensions
+
+    cals = load_calibrations_from_file(BASE_DIR / "configs" / "sandbox_calibration.json", 640, 360)
+    cal = cals["cam06"]  # Bridge camera where oncoming black sedans can look boxy in 2D
+    verifier = HybridMotionVerifier(
+        num_streams=1,
+        frame_w=640,
+        frame_h=360,
+        conf_threshold=0.28,
+        soft_conf_threshold=0.14,
+        enable_blob_rescue=False,
+        enable_3d_size_prior=True,
+    )
+
+    # Project exact 1.6m tall Sedan vs 3.5m tall Box Truck at depth ~35m on cam06 bridge
+    H = cal.bev_matrix
+    cx, vy = 300.0, 240.0
+    g = H.astype(np.float64) @ np.array([cx, vy, 1.0])
+    gx, gz = float(g[0] / g[2]), float(g[1] / g[2])
+    rel = np.array([gx, cal.ground_y, gz]) - cal.cam_pos
+    zc = float(rel @ cal.cam_fwd)
+    px_per_m_x = cal.fx / zc
+    rel_top = np.array([gx, cal.ground_y + 1.0, gz]) - cal.cam_pos
+    v0 = 180.0 - cal.fy * (float(rel @ cal.cam_up) / zc)
+    v1 = 180.0 - cal.fy * (float(rel_top @ cal.cam_up) / float(rel_top @ cal.cam_fwd))
+    px_per_m_y = abs(v0 - v1)
+
+    sedan_box = [cx - 1.0 * px_per_m_x, vy - 1.6 * px_per_m_y, cx + 1.0 * px_per_m_x, vy]
+    truck_box = [cx + 60.0 - 1.3 * px_per_m_x, vy - 3.5 * px_per_m_y, cx + 60.0 + 1.3 * px_per_m_x, vy]
+    edge_truck = [5.0, 290.0, 65.0, 359.0]  # edge-clipped entering vehicle -> must NOT be downgraded
+
+    pw_s, ph_s, _ = estimate_3d_box_dimensions(cal, *sedan_box)
+    pw_t, ph_t, _ = estimate_3d_box_dimensions(cal, *truck_box)
+    assert ph_s is not None and ph_s < 2.2
+    assert ph_t is not None and ph_t > 3.2
+
+    dets = np.array(
+        [
+            [*sedan_box, 0.72, 3.0],      # Sedan falsely predicted as Truck -> must become Car (1)!
+            [*sedan_box, 0.38, 1.0],      # Cross-class duplicate on same sedan -> must be deduped!
+            [*truck_box, 0.80, 3.0],      # Real 3.5m tall Truck -> must stay Truck (3)!
+            [*edge_truck, 0.65, 3.0],     # Edge-clipped Truck -> must stay Truck (3)!
+        ],
+        dtype=np.float32,
+    )
+    out = verifier.verify_and_rescue(0, None, dets, cal=cal)
+    assert len(out) == 3, f"Expected 3 deduplicated detections, got {len(out)}"
+    assert verifier.stats.size_reclassified == 1
+    assert verifier.stats.cross_class_deduped == 1
+
+    # Match outputs by x-center to check final class IDs
+    out_sorted = sorted(out.tolist(), key=lambda r: r[0])
+    assert int(out_sorted[0][5]) == 3  # edge_truck stays Truck
+    assert int(out_sorted[1][5]) == 1  # sedan_box corrected Truck -> Car!
+    assert int(out_sorted[2][5]) == 3  # real 3.5m truck_box stays Truck!
+
+
+
 
 
 

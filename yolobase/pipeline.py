@@ -99,6 +99,7 @@ class PipelineMetrics:
     hybrid_soft_rescued: int = 0
     hybrid_blob_rescued: int = 0
     hybrid_horizon_filtered: int = 0
+    hybrid_size_reclassified: int = 0
     ingest_decoder: str = "opencv"
     total_frames_processed: int = 0
     total_detections: int = 0
@@ -303,8 +304,12 @@ class YoloPipeline:
                     bg_alpha=float(hcfg.bg_alpha),
                     fg_diff_thresh=float(hcfg.fg_diff_thresh),
                     enable_blob_rescue=bool(hcfg.enable_blob_rescue),
+                    enable_3d_size_prior=bool(hcfg.enable_3d_size_prior),
+                    max_car_phys_height_m=float(hcfg.max_car_phys_height_m),
+                    max_car_phys_area_m2=float(hcfg.max_car_phys_area_m2),
                     anchor_y_ratio=float(cfg.analytics.anchor_y_ratio),
                     car_class_id=int(hcfg.car_class_id),
+                    bus_class_id=int(hcfg.bus_class_id),
                     truck_class_id=int(hcfg.truck_class_id),
                 )
                 if hcfg.transformer_audit_enabled and hcfg.transformer_model_path:
@@ -1211,6 +1216,7 @@ class YoloPipeline:
                 hybrid_soft_rescued=self._hybrid_verifier.stats.soft_rescued if self._hybrid_verifier else 0,
                 hybrid_blob_rescued=self._hybrid_verifier.stats.blob_rescued if self._hybrid_verifier else 0,
                 hybrid_horizon_filtered=self._hybrid_verifier.stats.horizon_filtered if self._hybrid_verifier else 0,
+                hybrid_size_reclassified=self._hybrid_verifier.stats.size_reclassified if self._hybrid_verifier else 0,
                 total_frames_processed=self._lifetime_frames,
                 total_detections=self._lifetime_dets,
                 gpu_name=self._gpu_name,

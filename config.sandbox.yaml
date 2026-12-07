@@ -38,7 +38,11 @@ hybrid_cv:
   fg_diff_thresh: 20.0
   # Keep pure unguided blob rescue opt-in to avoid bus cast-shadow ghosts; soft-conf + BEV rescue stays active!
   enable_blob_rescue: false
+  enable_3d_size_prior: true
+  max_car_phys_height_m: 2.65
+  max_car_phys_area_m2: 11.5
   car_class_id: 1
+  bus_class_id: 2
   truck_class_id: 3
   # Optional Slow-Fast Low-Frequency Transformer Auditor (e.g. models/rtdetr-l.pt)
   # transformer_device: "cpu" (system RAM, 0 MB VRAM) | "cuda" (FP16 VRAM) | "auto"

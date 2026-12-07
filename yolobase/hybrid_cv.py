@@ -81,12 +81,71 @@ def estimate_bev_physical_width(
     return phys_w, dist_m
 
 
+def estimate_3d_box_dimensions(
+    cal: Optional[CameraCalibration],
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    anchor_y_ratio: float = 0.96,
+) -> tuple[Optional[float], Optional[float], Optional[float]]:
+    """Estimate apparent 3D physical width, height (meters), and camera depth for a non-edge box.
+
+    Returns `(phys_w_m, phys_h_m, depth_m)` or `(None, None, None)` when uncalibrated, edge-clipped,
+    or outside reliable geometric range `[5m, 155m]`.
+    """
+    if cal is None or cal.bev_matrix is None or cal.cam_pos is None or cal.fx <= 0.0 or cal.fy <= 0.0:
+        return None, None, None
+    edge_m = max(4.0, 0.012 * min(float(cal.frame_w), float(cal.frame_h)))
+    if (
+        x1 <= edge_m
+        or y1 <= edge_m
+        or x2 >= (float(cal.frame_w) - edge_m)
+        or y2 >= (float(cal.frame_h) - edge_m)
+    ):
+        return None, None, None
+
+    H = cal.bev_matrix
+    cx = 0.5 * (x1 + x2)
+    vy = y1 + anchor_y_ratio * (y2 - y1)
+    w0 = float(H[2, 0] * cx + H[2, 1] * vy + H[2, 2])
+    if abs(w0) < 1e-5:
+        return None, None, None
+    gx = float(H[0, 0] * cx + H[0, 1] * vy + H[0, 2]) / w0
+    gz = float(H[1, 0] * cx + H[1, 1] * vy + H[1, 2]) / w0
+
+    pos = cal.cam_pos
+    fwd = cal.cam_fwd
+    up = cal.cam_up
+    dx0, dy0, dz0 = gx - float(pos[0]), float(cal.ground_y) - float(pos[1]), gz - float(pos[2])
+    zc = dx0 * float(fwd[0]) + dy0 * float(fwd[1]) + dz0 * float(fwd[2])
+    if zc < 5.0 or zc > 155.0:
+        return None, None, None
+
+    # Exact vertical pixel-per-meter scale at (gx, ground_y, gz) by projecting +1.0m along world +Y
+    dy1 = dy0 + 1.0
+    zc1 = dx0 * float(fwd[0]) + dy1 * float(fwd[1]) + dz0 * float(fwd[2])
+    if zc1 < 1.0:
+        return None, None, None
+    yc0 = dx0 * float(up[0]) + dy0 * float(up[1]) + dz0 * float(up[2])
+    yc1 = dx0 * float(up[0]) + dy1 * float(up[1]) + dz0 * float(up[2])
+    v0 = cal.frame_h * 0.5 - cal.fy * (yc0 / zc)
+    v1 = cal.frame_h * 0.5 - cal.fy * (yc1 / zc1)
+    px_per_m_v = max(abs(v0 - v1), 0.5)
+
+    phys_w = (x2 - x1) * zc / cal.fx
+    phys_h = (y2 - y1) / px_per_m_v
+    return phys_w, phys_h, zc
+
+
 @dataclass(slots=True)
 class HybridStats:
     horizon_filtered: int = 0
     soft_rescued: int = 0
     blob_rescued: int = 0
     transformer_rescued: int = 0
+    cross_class_deduped: int = 0
+    size_reclassified: int = 0
 
 
 class HybridMotionVerifier:
@@ -102,9 +161,13 @@ class HybridMotionVerifier:
         soft_conf_threshold: float = 0.12,
         bg_alpha: float = 0.02,
         fg_diff_thresh: float = 20.0,
-        enable_blob_rescue: bool = True,
+        enable_blob_rescue: bool = False,
+        enable_3d_size_prior: bool = True,
+        max_car_phys_height_m: float = 2.65,
+        max_car_phys_area_m2: float = 11.5,
         anchor_y_ratio: float = 0.98,
         car_class_id: int = 1,
+        bus_class_id: int = 2,
         truck_class_id: int = 3,
         work_w: int = 160,
         work_h: int = 90,
@@ -117,8 +180,12 @@ class HybridMotionVerifier:
         self.bg_alpha = float(bg_alpha)
         self.fg_diff_thresh = float(fg_diff_thresh)
         self.enable_blob_rescue = bool(enable_blob_rescue)
+        self.enable_3d_size_prior = bool(enable_3d_size_prior)
+        self.max_car_phys_height_m = float(max_car_phys_height_m)
+        self.max_car_phys_area_m2 = float(max_car_phys_area_m2)
         self.anchor_y_ratio = float(anchor_y_ratio)
         self.car_class_id = int(car_class_id)
+        self.bus_class_id = int(bus_class_id)
         self.truck_class_id = int(truck_class_id)
         self.work_w = max(64, int(work_w))
         self.work_h = max(36, int(work_h))
@@ -149,6 +216,43 @@ class HybridMotionVerifier:
         del self._audit_hints[slot]
         return slot
 
+    def _apply_3d_size_class_prior(
+        self, box: np.ndarray, cal: Optional[CameraCalibration]
+    ) -> np.ndarray:
+        """Correct physically impossible Truck/Bus predictions on passenger-car-sized 3D vehicles."""
+        if not self.enable_3d_size_prior or cal is None:
+            return box
+        cls_id = int(round(float(box[5])))
+        score = float(box[4])
+        if cls_id not in (self.truck_class_id, self.bus_class_id) or score >= 0.94:
+            return box
+        pw, ph, _zc = estimate_3d_box_dimensions(
+            cal, float(box[0]), float(box[1]), float(box[2]), float(box[3])
+        )
+        if pw is None or ph is None:
+            return box
+        if ph < self.max_car_phys_height_m and (pw * ph) < self.max_car_phys_area_m2:
+            fixed = box.copy()
+            fixed[5] = float(self.car_class_id)
+            # Strong geometric confirmation helps ByteTrack class voting override any prior edge misread
+            fixed[4] = max(score, 0.72)
+            self._stats.size_reclassified += 1
+            return fixed
+        return box
+
+    def _dedup_cross_class(self, boxes: list[np.ndarray], iou_thresh: float = 0.60) -> list[np.ndarray]:
+        """Remove overlapping end-to-end cross-class duplicate boxes (keep highest score per vehicle)."""
+        if len(boxes) <= 1:
+            return boxes
+        ordered = sorted(boxes, key=lambda r: float(r[4]), reverse=True)
+        kept: list[np.ndarray] = []
+        for cand in ordered:
+            if any(_box_iou_xyxy(cand, k) > iou_thresh for k in kept):
+                self._stats.cross_class_deduped += 1
+                continue
+            kept.append(cand)
+        return kept
+
     def verify_and_rescue(
         self,
         slot: int,
@@ -157,15 +261,7 @@ class HybridMotionVerifier:
         cal: Optional[CameraCalibration] = None,
         extra_audit_dets: Optional[np.ndarray] = None,
     ) -> np.ndarray:
-        """Filter horizon false positives, rescue low-conf & moving-blob vehicles, and merge slow-tier audits.
-
-        Args:
-            slot: Stream slot index.
-            frame_bgr: Raw BGR uint8 frame (H, W, 3) or None if unavailable.
-            dets: Float32 (N, 6) = [x1, y1, x2, y2, score, cls_id] decoded down to `soft_conf_threshold`.
-            cal: Optional per-stream 3D/BEV CameraCalibration.
-            extra_audit_dets: Optional (M, 6) detections injected by the low-frequency Transformer auditor.
-        """
+        """Filter horizon false positives, dedup cross-class boxes, apply 3D size class prior, and rescue weak hits."""
         vp_y = float(cal.vp_y) if (cal is not None and cal.vp_y is not None) else None
 
         primary: list[np.ndarray] = []
@@ -180,10 +276,16 @@ class HybridMotionVerifier:
                 if vp_y is not None and vp_y > 10.0 and y2 < (vp_y - 6.0):
                     self._stats.horizon_filtered += 1
                     continue
+                arr = np.array([x1, y1, x2, y2, sc, cls_id], dtype=np.float32)
                 if sc >= self.conf_threshold:
-                    primary.append(np.array([x1, y1, x2, y2, sc, cls_id], dtype=np.float32))
+                    primary.append(arr)
                 elif sc >= self.soft_conf_threshold:
-                    weak.append(np.array([x1, y1, x2, y2, sc, cls_id], dtype=np.float32))
+                    weak.append(arr)
+
+        # Apply 3D physical-size class prior first (prevents 1.5-2.0m tall sedans/SUVs from being called Truck/Bus),
+        # then deduplicate end2end cross-class overlapping boxes so only one clean class enters ByteTrack!
+        primary = [self._apply_3d_size_class_prior(p, cal) for p in primary]
+        primary = self._dedup_cross_class(primary, iou_thresh=0.60)
 
         # Merge any low-frequency Transformer audit detections that don't duplicate primary YOLO boxes
         if extra_audit_dets is not None and len(extra_audit_dets) > 0:
@@ -191,7 +293,7 @@ class HybridMotionVerifier:
                 if vp_y is not None and vp_y > 10.0 and float(row[3]) < (vp_y - 6.0):
                     continue
                 if not any(_box_iou_xyxy(row, p) > 0.35 for p in primary):
-                    primary.append(row.astype(np.float32, copy=True))
+                    primary.append(self._apply_3d_size_class_prior(row.astype(np.float32, copy=True), cal))
                     self._stats.transformer_rescued += 1
 
         if frame_bgr is None or slot < 0 or slot >= self.num_streams:
@@ -246,9 +348,10 @@ class HybridMotionVerifier:
                     if dist_m is not None and dist_m > 220.0:
                         continue
 
-                # Confirmed real foreground vehicle! Promote score for ByteTrack confirmation
+                # Confirmed real foreground vehicle! Promote score & apply 3D size class sanity prior
                 promoted = wbox.copy()
                 promoted[4] = max(float(wbox[4]), self.conf_threshold + 0.05)
+                promoted = self._apply_3d_size_class_prior(promoted, cal)
                 primary.append(promoted)
                 self._stats.soft_rescued += 1
 

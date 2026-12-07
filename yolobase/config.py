@@ -110,7 +110,11 @@ class HybridCVConfig(BaseModel):
     bg_alpha: float = 0.02
     fg_diff_thresh: float = 20.0
     enable_blob_rescue: bool = False
+    enable_3d_size_prior: bool = True
+    max_car_phys_height_m: float = 2.65
+    max_car_phys_area_m2: float = 11.5
     car_class_id: int = 1
+    bus_class_id: int = 2
     truck_class_id: int = 3
     transformer_audit_enabled: bool = False
     transformer_model_path: str = ""
