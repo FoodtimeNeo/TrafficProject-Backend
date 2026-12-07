@@ -60,10 +60,13 @@ class TrackingConfig(BaseModel):
 
 class AnalyticsConfig(BaseModel):
     pixel_to_meter: float = 0.05
-    cold_start_kmh: float = 25.0
+    cold_start_kmh: float = 0.0
     static_speed_threshold_kmh: float = 2.0
     static_timeout_seconds: float = 2.0
     zone_margin: float = 0.15
+    anchor_y_ratio: float = 0.98
+    # Optional path to JSON/YAML camera calibration file (or Sandbox road_network.json)
+    calibration_file: str = ""
 
 
 class StreamSpec(BaseModel):
@@ -71,6 +74,12 @@ class StreamSpec(BaseModel):
     name: str = ""
     url: str = ""
     decoder: Literal["opencv", "nvdec"] | None = None
+    # Optional per-stream geometric calibration (overrides calibration_file)
+    bev_matrix: list[float] | None = None
+    vp_y: float | None = None
+    camera_3d: dict[str, Any] | None = None
+    image_points: list[list[float]] | None = None
+    ground_points: list[list[float]] | None = None
 
 
 class IngestConfig(BaseModel):

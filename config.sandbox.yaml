@@ -42,10 +42,12 @@ tracking:
 
 analytics:
   pixel_to_meter: 0.05
-  cold_start_kmh: 25.0
+  cold_start_kmh: 0.0
   static_speed_threshold_kmh: 2.0
   static_timeout_seconds: 2.0
   zone_margin: 0.15
+  anchor_y_ratio: 0.98
+  calibration_file: "configs/sandbox_calibration.json"
 
 ingest:
   decoder: "opencv"

@@ -30,7 +30,7 @@ public:
                        int track_buffer, float match_thresh,
                        float pixel_to_meter, float cold_start_kmh,
                        float static_thresh_kmh, float static_timeout_s,
-                       float zone_margin)
+                       float zone_margin, float anchor_y_ratio = 0.98f)
         : max_streams_(max_streams) {
         KinematicsConfig kcfg;
         kcfg.frame_w = frame_w;
@@ -40,6 +40,7 @@ public:
         kcfg.static_speed_threshold_kmh = static_thresh_kmh;
         kcfg.static_timeout_seconds = static_timeout_s;
         kcfg.zone_margin = zone_margin;
+        kcfg.anchor_y_ratio = anchor_y_ratio;
 
         trackers_.reserve(static_cast<size_t>(max_streams));
         kinematics_.reserve(static_cast<size_t>(max_streams));
@@ -69,9 +70,19 @@ public:
         kinematics_[slot_idx].set_bev_matrix(static_cast<const float*>(buf.ptr));
     }
 
+    void clear_bev_matrix(int slot_idx) {
+        if (slot_idx < 0 || slot_idx >= max_streams_) return;
+        kinematics_[slot_idx].clear_bev_matrix();
+    }
+
     void set_vp_y(int slot_idx, float vp_y) {
         if (slot_idx < 0 || slot_idx >= max_streams_) return;
         kinematics_[slot_idx].set_vp_y(vp_y);
+    }
+
+    void set_anchor_y_ratio(int slot_idx, float ratio) {
+        if (slot_idx < 0 || slot_idx >= max_streams_) return;
+        kinematics_[slot_idx].set_anchor_y_ratio(ratio);
     }
 
     /**
@@ -365,7 +376,7 @@ PYBIND11_MODULE(yolobase_native, m) {
 
     // 3. Multi-stream Batch Engine (ByteTrack + Kinematics in one GIL release)
     py::class_<NativeStreamEngine>(m, "NativeStreamEngine")
-        .def(py::init<int, int, int, float, float, float, int, float, float, float, float, float, float>(),
+        .def(py::init<int, int, int, float, float, float, int, float, float, float, float, float, float, float>(),
              py::arg("max_streams"),
              py::arg("frame_w") = 640,
              py::arg("frame_h") = 480,
@@ -375,10 +386,11 @@ PYBIND11_MODULE(yolobase_native, m) {
              py::arg("track_buffer") = 30,
              py::arg("match_thresh") = 0.80f,
              py::arg("pixel_to_meter") = 0.05f,
-             py::arg("cold_start_kmh") = 25.0f,
+             py::arg("cold_start_kmh") = 0.0f,
              py::arg("static_thresh_kmh") = 2.0f,
              py::arg("static_timeout_s") = 2.0f,
-             py::arg("zone_margin") = 0.15f)
+             py::arg("zone_margin") = 0.15f,
+             py::arg("anchor_y_ratio") = 0.98f)
         .def("process_batch", &NativeStreamEngine::process_batch,
              py::arg("slot_indices"), py::arg("timestamps"),
              py::arg("det_offsets"), py::arg("flat_dets"))
@@ -387,7 +399,9 @@ PYBIND11_MODULE(yolobase_native, m) {
              py::arg("det_offsets"), py::arg("flat_dets"),
              py::arg("predict_only_flags"))
         .def("set_bev_matrix", &NativeStreamEngine::set_bev_matrix)
+        .def("clear_bev_matrix", &NativeStreamEngine::clear_bev_matrix)
         .def("set_vp_y", &NativeStreamEngine::set_vp_y)
+        .def("set_anchor_y_ratio", &NativeStreamEngine::set_anchor_y_ratio)
         .def("reset_stream", &NativeStreamEngine::reset_stream)
         .def("reset_all", &NativeStreamEngine::reset_all)
         .def("total_ids_issued", &NativeStreamEngine::total_ids_issued);

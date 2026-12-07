@@ -584,4 +584,146 @@ def test_traffic_plugin_geometry_and_on_demand_overlay():
     assert img_raw.mean() < 1.0 and img_ovl.sum() > img_raw.sum() + 10000
 
 
+def test_calibration_3d_correspondences_and_sandbox_file():
+    """Verify 3D pinhole BEV homography, 4-point correspondences, and sandbox_calibration.json."""
+    import math
+    from yolobase.calibration import (
+        compute_bev_from_camera_3d,
+        compute_bev_from_correspondences,
+        load_calibrations_from_file,
+    )
+
+    pos = np.array([0.0, 11.0, 0.0], dtype=np.float64)
+    look = np.array([50.0, 0.5, 0.0], dtype=np.float64)
+    w, h = 1280, 720
+    vfov = 60.0 * 0.62
+    H_mat, vp_y = compute_bev_from_camera_3d(pos, look, w, h, hfov_deg=60.0, fov_scale=0.62, ground_y=2.0)
+    assert H_mat.shape == (3, 3)
+    assert 0.0 < vp_y < h * 0.5
+
+    # Project 4 known 3D points on Y=2.0m into pixels, then recover (X, Z) via H_mat
+    fwd = (look - pos) / np.linalg.norm(look - pos)
+    right = np.cross(fwd, [0.0, 1.0, 0.0]); right /= np.linalg.norm(right)
+    up = np.cross(right, fwd)
+    fy = (h * 0.5) / math.tan(math.radians(vfov) * 0.5)
+
+    ground_pts = [(30.0, -4.0), (30.0, 4.0), (80.0, -6.0), (80.0, 6.0)]
+    img_pts = []
+    for gx, gz in ground_pts:
+        rel = np.array([gx, 2.0, gz]) - pos
+        xc, yc, zc = float(rel @ right), float(rel @ up), float(rel @ fwd)
+        u_px = w * 0.5 + fy * (xc / zc)
+        v_px = h * 0.5 - fy * (yc / zc)
+        img_pts.append((u_px, v_px))
+        p_hom = H_mat.astype(np.float64) @ np.array([u_px, v_px, 1.0])
+        rx, rz = p_hom[0] / p_hom[2], p_hom[1] / p_hom[2]
+        assert abs(rx - gx) < 1e-3 and abs(rz - gz) < 1e-3
+
+    # 4-point correspondence homography should match the exact 3D camera homography
+    H_corr = compute_bev_from_correspondences(img_pts, ground_pts)
+    for (u_px, v_px), (gx, gz) in zip(img_pts, ground_pts):
+        p_hom = H_corr.astype(np.float64) @ np.array([u_px, v_px, 1.0])
+        assert abs(p_hom[0] / p_hom[2] - gx) < 1e-3
+        assert abs(p_hom[1] / p_hom[2] - gz) < 1e-3
+
+    # Sandbox calibration file shipped in configs/ must load all 30 cameras cleanly
+    cals = load_calibrations_from_file(BASE_DIR / "configs" / "sandbox_calibration.json", w, h)
+    assert len(cals) == 30
+    assert cals["cam01"].bev_matrix is not None and cals["cam01"].ground_y == 0.0
+    assert cals["cam06"].bev_matrix is not None and cals["cam06"].ground_y > 2.0
+
+
+@pytest.mark.parametrize("use_native", [True, False])
+def test_bev_kinematics_accuracy_outlier_rejection_static_and_headway(use_native):
+    """Verify C++20 and Python-fallback BEV Huber-IRLS recover exact speed, reject glitches, zero stopped cars, and compute ground headway."""
+    if use_native and not NATIVE_AVAILABLE:
+        pytest.skip("Native extension not built")
+    import math
+    from yolobase.calibration import compute_bev_from_camera_3d
+
+    w, h = 1280, 720
+    pos = np.array([0.0, 11.0, -25.0], dtype=np.float64)
+    look = np.array([45.0, 0.5, 0.0], dtype=np.float64)
+    vfov = 37.2
+    H_mat, vp_y = compute_bev_from_camera_3d(pos, look, w, h, vfov_deg=vfov, ground_y=0.0)
+
+    fwd = (look - pos) / np.linalg.norm(look - pos)
+    right = np.cross(fwd, [0.0, 1.0, 0.0]); right /= np.linalg.norm(right)
+    up = np.cross(right, fwd)
+    fy = (h * 0.5) / math.tan(math.radians(vfov) * 0.5)
+
+    def proj_box(gx, gz, jitter_x=0.0, jitter_y=0.0):
+        rel = np.array([gx, 0.0, gz]) - pos
+        xc, yc, zc = float(rel @ right), float(rel @ up), float(rel @ fwd)
+        u_px = w * 0.5 + fy * (xc / zc) + jitter_x
+        v_bot = h * 0.5 - fy * (yc / zc) + jitter_y
+        bw = 45.0 * (45.0 / max(zc, 5.0))
+        bh = 32.0 * (45.0 / max(zc, 5.0))
+        # Place bottom contact at anchor_y_ratio=0.98
+        y2 = v_bot + 0.02 * bh
+        y1 = y2 - bh
+        return [u_px - 0.5 * bw, y1, u_px + 0.5 * bw, y2]
+
+    engine, _ = create_stream_engine(
+        use_native=use_native,
+        max_streams=1,
+        frame_w=w,
+        frame_h=h,
+        cold_start_kmh=0.0,
+        anchor_y_ratio=0.98,
+    )
+    engine.set_bev_matrix(0, H_mat.reshape(-1))
+    engine.set_vp_y(0, vp_y)
+
+    # Car 1 & Car 2 moving at exact 60.0 km/h (16.6667 m/s) along +X, separated by 18.0 m headway;
+    # Car 3 parked (0.0 km/h) with +-1.0 px detector jitter.
+    rng = np.random.default_rng(7)
+    fps = 15.0
+    v_true_mps = 60.0 / 3.6
+    ts = 10.0
+    lead_speeds, follow_speeds, stop_speeds, headways = [], [], [], []
+
+    for step in range(45):
+        ts += 1.0 / fps
+        dt_tot = step / fps
+        x_follow = 10.0 + v_true_mps * dt_tot
+        x_lead = x_follow + 18.0
+        # Inject a single-frame 18 px outlier glitch on lead car at step 25!
+        jx_lead = 18.0 if step == 25 else float(rng.normal(0.0, 0.5))
+        jy_lead = -12.0 if step == 25 else float(rng.normal(0.0, 0.5))
+        b_lead = proj_box(x_lead, 0.0, jx_lead, jy_lead)
+        b_follow = proj_box(x_follow, 0.0, float(rng.normal(0.0, 0.5)), float(rng.normal(0.0, 0.5)))
+        b_stop = proj_box(55.0, 8.0, float(rng.uniform(-1.0, 1.0)), float(rng.uniform(-1.0, 1.0)))
+
+        dets = np.array([
+            [*b_lead, 0.92, 2.0],
+            [*b_follow, 0.91, 2.0],
+            [*b_stop, 0.90, 2.0],
+        ], dtype=np.float32)
+        _, f32, i32, _ = engine.process_batch(
+            np.array([0], dtype=np.int32),
+            np.array([ts], dtype=np.float64),
+            np.array([0, 3], dtype=np.int32),
+            dets,
+        )
+        if step >= 20 and len(f32) == 3:
+            # Identify tracks by x-center proximity to expected boxes
+            centers = 0.5 * (f32[:, 0] + f32[:, 2])
+            idx_lead = int(np.argmin(np.abs(centers - 0.5 * (b_lead[0] + b_lead[2]))))
+            idx_follow = int(np.argmin(np.abs(centers - 0.5 * (b_follow[0] + b_follow[2]))))
+            idx_stop = int(np.argmin(np.abs(centers - 0.5 * (b_stop[0] + b_stop[2]))))
+            lead_speeds.append(float(f32[idx_lead, 5]))
+            follow_speeds.append(float(f32[idx_follow, 5]))
+            stop_speeds.append(float(f32[idx_stop, 5]))
+            if int(i32[idx_follow, 3]) == int(i32[idx_lead, 0]):
+                headways.append(float(f32[idx_follow, 8]))
+
+    assert abs(np.median(follow_speeds) - 60.0) < 2.5, f"follow speed off: {np.median(follow_speeds)}"
+    assert abs(np.median(lead_speeds) - 60.0) < 3.0, f"lead speed off (outlier?): {np.median(lead_speeds)}"
+    assert max(lead_speeds) < 75.0, f"Single-frame outlier caused velocity spike: max={max(lead_speeds)}"
+    assert np.mean(stop_speeds) < 0.5, f"Stopped vehicle failed static gate: mean={np.mean(stop_speeds)}"
+    assert headways and abs(np.median(headways) - 18.0) < 2.0, f"BEV ground headway off: {headways}"
+
+
+
 

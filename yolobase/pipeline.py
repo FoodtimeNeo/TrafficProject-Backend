@@ -23,6 +23,7 @@ import cv2
 import numpy as np
 import torch
 
+from yolobase.calibration import load_calibrations_from_file, resolve_camera_calibration
 from yolobase.config import AppConfig
 from yolobase.inference import (
     MODELOPT_AVAILABLE,
@@ -212,7 +213,9 @@ class YoloPipeline:
                 static_thresh_kmh=cfg.analytics.static_speed_threshold_kmh,
                 static_timeout_s=cfg.analytics.static_timeout_seconds,
                 zone_margin=cfg.analytics.zone_margin,
+                anchor_y_ratio=cfg.analytics.anchor_y_ratio,
             )
+            self._apply_stream_calibrations(w, h)
 
             allocation = {"device": "cuda:0"} if device_frames else {"pin_memory": torch.cuda.is_available()}
             self._pack_frames = torch.empty((pack_cap, h, w, 3), dtype=torch.uint8, **allocation)
@@ -372,6 +375,10 @@ class YoloPipeline:
                 ing.fps = max(1, min(60, int(updates["source_fps"])))
             if "use_native" in updates and updates["use_native"] is not None:
                 nat.enabled = bool(updates["use_native"])
+            if "calibration_file" in updates and updates["calibration_file"] is not None:
+                self.config.analytics.calibration_file = str(updates["calibration_file"])
+            if "anchor_y_ratio" in updates and updates["anchor_y_ratio"] is not None:
+                self.config.analytics.anchor_y_ratio = float(updates["anchor_y_ratio"])
 
             if inf.batch_size > ing.num_streams:
                 inf.batch_size = ing.num_streams
@@ -379,6 +386,58 @@ class YoloPipeline:
             if was_running:
                 self.start()
             return self.get_metrics().__dict__
+
+    def _apply_stream_calibrations(self, w: int, h: int) -> None:
+        """Load per-stream BEV homographies & vanishing points into the stream kinematics engine."""
+        if self._stream_engine is None:
+            return
+        cfg = self.config
+        file_cals: dict[str, Any] = {}
+        cal_path_raw = (cfg.analytics.calibration_file or "").strip()
+        if cal_path_raw:
+            cal_path = cfg.resolve_path(cal_path_raw)
+            if cal_path.exists():
+                try:
+                    file_cals = load_calibrations_from_file(cal_path, w, h)
+                except Exception:
+                    logger.exception("Failed to load calibration_file=%s", cal_path)
+            else:
+                logger.warning("Configured calibration_file does not exist: %s", cal_path)
+
+        spec_by_id = {s.id: s for s in cfg.ingest.streams}
+        applied_bev = 0
+        applied_vp = 0
+        for slot, sid in enumerate(self._stream_ids):
+            cal = file_cals.get(sid)
+            spec = spec_by_id.get(sid)
+            if spec is not None:
+                override = resolve_camera_calibration(
+                    sid,
+                    {
+                        "bev_matrix": spec.bev_matrix,
+                        "vp_y": spec.vp_y,
+                        "camera_3d": spec.camera_3d,
+                        "image_points": spec.image_points,
+                        "ground_points": spec.ground_points,
+                    },
+                    w,
+                    h,
+                )
+                if override is not None:
+                    cal = override
+            if cal is None:
+                continue
+            if cal.bev_matrix is not None:
+                self._stream_engine.set_bev_matrix(slot, cal.bev_matrix.reshape(-1))
+                applied_bev += 1
+            if cal.vp_y is not None:
+                self._stream_engine.set_vp_y(slot, float(cal.vp_y))
+                applied_vp += 1
+        if applied_bev or applied_vp:
+            logger.info(
+                "Applied camera calibrations: bev=%d/%d, vp=%d/%d (file=%s)",
+                applied_bev, len(self._stream_ids), applied_vp, len(self._stream_ids), cal_path_raw or "inline",
+            )
 
     def _init_sources(self, n_streams: int, w: int, h: int, fps: int) -> None:
         self._sim_pool = None

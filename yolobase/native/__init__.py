@@ -7,8 +7,8 @@ shares the exact same C runtime as Python 3.12 / PyTorch / OpenCV / SciPy.
 from __future__ import annotations
 
 import logging
+import math
 import threading
-import time
 from typing import Optional
 
 import numpy as np
@@ -113,21 +113,37 @@ class PyFrameHub:
 
 
 class _PyStreamState:
+    _MAX_SPEED_KMH = 200.0
+    _MIN_WIN_S = 0.70
+    _MAX_WIN_S = 2.20
+    _SIG_REF_M = 0.12
+    _TAU_MULT = 1.2
+    _PIXEL_NOISE_PX = 1.5
+    _HUBER_DELTA = 2.0
+    _HUBER_ITERS = 2
+    _STATIC_PX = 2.5
+    _STATIC_PX_MAX_KMH = 8.0
+    _UNCALIB_REF_M = 4.6
+    _UNCALIB_VERT_BOOST = 2.2
+
     def __init__(self, frame_w: int, frame_h: int, high_thresh: float, low_thresh: float,
                  pixel_to_meter: float, cold_start_kmh: float, static_thresh_kmh: float,
-                 static_timeout_s: float, zone_margin: float):
-        self.frame_w = frame_w
-        self.frame_h = frame_h
+                 static_timeout_s: float, zone_margin: float, anchor_y_ratio: float = 0.98):
+        self.frame_w = max(1, int(frame_w))
+        self.frame_h = max(1, int(frame_h))
         self.high_thresh = high_thresh
         self.low_thresh = low_thresh
         self.pixel_to_meter = pixel_to_meter
         self.cold_start_kmh = cold_start_kmh
         self.static_thresh_kmh = static_thresh_kmh
         self.static_timeout_s = static_timeout_s
-        self.zx1 = frame_w * zone_margin
-        self.zy1 = frame_h * zone_margin
-        self.zx2 = frame_w - self.zx1
-        self.zy2 = frame_h - self.zy1
+        self.anchor_y_ratio = max(0.0, min(1.0, float(anchor_y_ratio)))
+        self.zx1 = self.frame_w * zone_margin
+        self.zy1 = self.frame_h * zone_margin
+        self.zx2 = self.frame_w - self.zx1
+        self.zy2 = self.frame_h - self.zy1
+        self.bev: Optional[np.ndarray] = None
+        self.vp_y: Optional[float] = None
         self.next_id = 1
         self.tracks: dict[int, dict] = {}
         self.entries: list[tuple[float, int]] = []
@@ -139,8 +155,53 @@ class _PyStreamState:
         self.entries.clear()
         self.exits.clear()
 
+    def set_bev_matrix(self, mat: np.ndarray) -> None:
+        arr = np.asarray(mat, dtype=np.float64).reshape(9)
+        self.bev = arr
+
+    def clear_bev_matrix(self) -> None:
+        self.bev = None
+
+    def set_vp_y(self, vp_y: float) -> None:
+        self.vp_y = float(vp_y)
+
+    def set_anchor_y_ratio(self, ratio: float) -> None:
+        self.anchor_y_ratio = max(0.0, min(1.0, float(ratio)))
+
+    def _to_ground_and_sigma(self, px: float, py: float) -> tuple[float, float, float]:
+        b = self.bev
+        assert b is not None
+        h00, h01, h02, h10, h11, h12, h20, h21, h22 = b
+        nx = h00 * px + h01 * py + h02
+        nz = h10 * px + h11 * py + h12
+        w = h20 * px + h21 * py + h22
+        if abs(w) < 1e-6:
+            w = 1e-6 if w >= 0.0 else -1e-6
+        inv_w = 1.0 / w
+        gx = nx * inv_w
+        gz = nz * inv_w
+        j00 = (h00 - gx * h20) * inv_w
+        j01 = (h01 - gx * h21) * inv_w
+        j10 = (h10 - gz * h20) * inv_w
+        j11 = (h11 - gz * h21) * inv_w
+        frob2 = j00 * j00 + j01 * j01 + j10 * j10 + j11 * j11
+        sig_m = max(0.02, self._PIXEL_NOISE_PX * math.sqrt(0.5 * frob2))
+        return gx, gz, sig_m
+
+    def _perspective_scale(self, cy: float) -> float:
+        if self.vp_y is not None and cy > self.vp_y + 5.0:
+            denom = max(cy - self.vp_y, 10.0)
+            s = 1.4 * (self.frame_h - self.vp_y) / denom
+            return max(0.5, min(8.0, s))
+        ratio = cy / float(self.frame_h)
+        return max(0.35, min(6.0, 0.55 / max(ratio - 0.12, 0.08)))
+
+    def _adaptive_window_s(self, sig_m: float) -> float:
+        ratio = max(sig_m / self._SIG_REF_M, 0.1)
+        return max(self._MIN_WIN_S, min(self._MAX_WIN_S, self._MIN_WIN_S * (ratio ** 0.45)))
+
     def update(self, dets: np.ndarray, ts: float):
-        # Simple IoU fallback tracker + kinematics
+        # Simple IoU fallback tracker + kinematics (parity with C++20 NativeKinematics)
         high = dets[dets[:, 4] >= self.low_thresh] if len(dets) > 0 else np.empty((0, 6), dtype=np.float32)
         active_ids = list(self.tracks.keys())
         matched_tids: dict[int, int] = {}
@@ -167,7 +228,11 @@ class _PyStreamState:
 
         f32_rows = []
         i32_rows = []
+        ground_cache = []
         speeds = []
+        has_bev = self.bev is not None
+        max_hist_s = self._MAX_WIN_S + 0.15
+
         for idx in range(len(high)):
             row = high[idx]
             x1, y1, x2, y2, score, cid = float(row[0]), float(row[1]), float(row[2]), float(row[3]), float(row[4]), int(row[5])
@@ -178,26 +243,46 @@ class _PyStreamState:
                     continue
                 tid = self.next_id
                 self.next_id += 1
-            cx, cy = (x1 + x2) * 0.5, (y1 + y2) * 0.5
+
+            cx = (x1 + x2) * 0.5
+            cy_mid = (y1 + y2) * 0.5
+            bw = max(x2 - x1, 6.0)
+            bh = max(y2 - y1, 6.0)
+            anchor_y = y1 + self.anchor_y_ratio * bh
+            sz_px = math.sqrt(bw * bh)
+
+            if has_bev:
+                gx, gz, sig_m = self._to_ground_and_sigma(cx, anchor_y)
+            else:
+                gx, gz, sig_m = cx, anchor_y, 0.10
+
             st = self.tracks.get(tid)
             if st is None:
                 st = {
                     "box": [x1, y1, x2, y2],
-                    "traj": [(cx, cy, ts)],
+                    "traj": [(gx, gz, cx, anchor_y, sig_m, ts)],
                     "speed": self.cold_start_kmh,
+                    "vx_mps": 0.0,
+                    "vz_mps": 0.0,
                     "vel_mps": self.cold_start_kmh / 3.6,
                     "vel_t": ts,
                     "accel": 0.0,
+                    "sz_ema": sz_px,
                     "last_moved": ts,
                     "last_seen": ts,
                     "prev_cx": cx,
-                    "in_zone": (self.zx1 < cx < self.zx2 and self.zy1 < cy < self.zy2),
+                    "in_zone": (self.zx1 < cx < self.zx2 and self.zy1 < cy_mid < self.zy2),
+                    "has_valid_speed": False,
+                    "has_prev_vel": False,
                 }
                 self.tracks[tid] = st
             else:
                 st["box"] = [x1, y1, x2, y2]
-                st["traj"].append((cx, cy, ts))
-                st["traj"] = [p for p in st["traj"] if p[2] > ts - 2.0]
+                st["sz_ema"] = st["sz_ema"] * 0.85 + sz_px * 0.15
+                st["traj"].append((gx, gz, cx, anchor_y, sig_m, ts))
+                cutoff_max = ts - max_hist_s
+                while len(st["traj"]) > 3 and st["traj"][0][5] < cutoff_max:
+                    st["traj"].pop(0)
                 st["last_seen"] = ts
 
             sec_id = 1 if cx < st["prev_cx"] else 0
@@ -205,28 +290,112 @@ class _PyStreamState:
 
             vel_kmh = st["speed"]
             if len(st["traj"]) >= 2:
-                p0, p1 = st["traj"][0], st["traj"][-1]
-                dt = max(p1[2] - p0[2], 0.01)
-                dist_px = ((p1[0] - p0[0]) ** 2 + (p1[1] - p0[1]) ** 2) ** 0.5
-                scale = 0.6 + ((p0[1] + p1[1]) * 0.5 / max(self.frame_h, 1)) * 0.8
-                raw_kmh = min(180.0, (dist_px * self.pixel_to_meter * scale / dt) * 3.6)
-                if raw_kmh >= self.static_thresh_kmh:
-                    st["last_moved"] = ts
-                if ts - st["last_moved"] > self.static_timeout_s:
-                    vel_kmh = 0.0
-                elif st["speed"] > 0 and abs(raw_kmh - st["speed"]) < 35.0:
-                    vel_kmh = st["speed"] * 0.6 + raw_kmh * 0.4
+                if has_bev:
+                    w_adapt = self._adaptive_window_s(sig_m)
+                    win_cutoff = ts - w_adapt
+                    pts = [p for p in st["traj"] if p[5] >= win_cutoff]
+                    if len(pts) < 2:
+                        pts = st["traj"][-2:]
+                    dt_span = pts[-1][5] - pts[0][5]
+                    if dt_span >= 0.08:
+                        arr = np.asarray(pts, dtype=np.float64)
+                        xs, zs, pxs, pys, sigs, t_arr = arr[:, 0], arr[:, 1], arr[:, 2], arr[:, 3], arr[:, 4], arr[:, 5]
+                        inv_tau = 1.0 / max(w_adapt * self._TAU_MULT, 0.1)
+                        w_base = np.exp(-(t_arr[-1] - t_arr) * inv_tau)
+                        w_cur = w_base.copy()
+                        vx, vz = 0.0, 0.0
+                        iters = (1 + self._HUBER_ITERS) if len(pts) >= 4 else 1
+                        for it in range(iters):
+                            w_sum = float(np.sum(w_cur))
+                            if w_sum <= 1e-12:
+                                break
+                            t_bar = float(np.sum(w_cur * t_arr)) / w_sum
+                            x_bar = float(np.sum(w_cur * xs)) / w_sum
+                            z_bar = float(np.sum(w_cur * zs)) / w_sum
+                            dt = t_arr - t_bar
+                            denom = float(np.sum(w_cur * dt * dt))
+                            if denom <= 1e-8:
+                                break
+                            vx = float(np.sum(w_cur * dt * (xs - x_bar))) / denom
+                            vz = float(np.sum(w_cur * dt * (zs - z_bar))) / denom
+                            if it + 1 < iters:
+                                rx = xs - (x_bar + vx * dt)
+                                rz = zs - (z_bar + vz * dt)
+                                r_norm = np.hypot(rx, rz) / np.maximum(sigs, 0.05)
+                                scale_h = np.where(r_norm > self._HUBER_DELTA,
+                                                   self._HUBER_DELTA / np.maximum(r_norm, 1e-6), 1.0)
+                                w_cur = w_base * scale_h
+
+                        raw_kmh = min(self._MAX_SPEED_KMH, max(0.0, math.hypot(vx, vz) * 3.6))
+                        dpx_net = math.hypot(pxs[-1] - pxs[0], pys[-1] - pys[0])
+                        if raw_kmh < self.static_thresh_kmh or (
+                            dt_span >= 0.45 and dpx_net < self._STATIC_PX and raw_kmh < self._STATIC_PX_MAX_KMH
+                        ):
+                            raw_kmh = 0.0
+                            vx = 0.0
+                            vz = 0.0
+                        else:
+                            st["last_moved"] = ts
+
+                        if (ts - st["last_moved"]) > self.static_timeout_s and raw_kmh < self.static_thresh_kmh:
+                            vel_kmh = 0.0
+                            vx = 0.0
+                            vz = 0.0
+                        elif not st["has_valid_speed"]:
+                            vel_kmh = raw_kmh
+                            st["has_valid_speed"] = True
+                        else:
+                            a = 0.80 if abs(raw_kmh - st["speed"]) < 25.0 else 0.90
+                            vel_kmh = st["speed"] * (1.0 - a) + raw_kmh * a
+                        st["vx_mps"] = vx
+                        st["vz_mps"] = vz
                 else:
-                    vel_kmh = raw_kmh
+                    win_cutoff = ts - 1.0
+                    pts = [p for p in st["traj"] if p[5] >= win_cutoff]
+                    if len(pts) < 2:
+                        pts = st["traj"][-2:]
+                    dt_span = pts[-1][5] - pts[0][5]
+                    if dt_span >= 0.08:
+                        arr = np.asarray(pts, dtype=np.float64)
+                        pxs, pys, t_arr = arr[:, 2], arr[:, 3], arr[:, 5]
+                        t_bar = float(np.mean(t_arr))
+                        dt = t_arr - t_bar
+                        denom = float(np.sum(dt * dt))
+                        if denom > 1e-8:
+                            vx_px = float(np.sum(dt * (pxs - float(np.mean(pxs))))) / denom
+                            vy_px = float(np.sum(dt * (pys - float(np.mean(pys))))) / denom
+                            if self.vp_y is not None:
+                                raw_mps = math.hypot(vx_px, vy_px) * self.pixel_to_meter * self._perspective_scale(float(np.mean(pys)))
+                            else:
+                                v_px = math.hypot(vx_px, vy_px * self._UNCALIB_VERT_BOOST)
+                                raw_mps = v_px * (self._UNCALIB_REF_M / max(st["sz_ema"], 8.0))
+                            raw_kmh = min(self._MAX_SPEED_KMH, max(0.0, raw_mps * 3.6))
+                            dpx_net = math.hypot(pxs[-1] - pxs[0], pys[-1] - pys[0])
+                            if raw_kmh < self.static_thresh_kmh or (
+                                dt_span >= 0.45 and dpx_net < self._STATIC_PX and raw_kmh < self._STATIC_PX_MAX_KMH
+                            ):
+                                raw_kmh = 0.0
+                            else:
+                                st["last_moved"] = ts
+                            if not st["has_valid_speed"]:
+                                vel_kmh = raw_kmh
+                                st["has_valid_speed"] = True
+                            else:
+                                vel_kmh = st["speed"] * 0.45 + raw_kmh * 0.55
+
             vel_mps = vel_kmh / 3.6
-            if ts - st["vel_t"] >= 0.05:
+            if st["has_prev_vel"] and ts - st["vel_t"] >= 0.05:
                 raw_acc = max(-12.0, min(8.0, (vel_mps - st["vel_mps"]) / (ts - st["vel_t"])))
                 st["accel"] = st["accel"] * 0.7 + raw_acc * 0.3
                 st["vel_mps"] = vel_mps
                 st["vel_t"] = ts
+            elif not st["has_prev_vel"]:
+                st["vel_mps"] = vel_mps
+                st["vel_t"] = ts
+                st["has_prev_vel"] = True
             st["speed"] = vel_kmh
 
-            is_in = self.zx1 < cx < self.zx2 and self.zy1 < cy < self.zy2
+            is_in = self.zx1 < cx < self.zx2 and self.zy1 < cy_mid < self.zy2
             if not st["in_zone"] and is_in and not any(t == tid for _, t in self.entries):
                 self.entries.append((ts, tid))
             elif st["in_zone"] and not is_in and not any(t == tid for _, t in self.exits):
@@ -235,12 +404,71 @@ class _PyStreamState:
 
             f32_rows.append([x1, y1, x2, y2, score, vel_kmh, vel_mps, st["accel"], 0.0])
             i32_rows.append([tid, cid, sec_id, -1])
+            ground_cache.append((gx, gz, st["vx_mps"], st["vz_mps"]))
             speeds.append(vel_kmh)
+
+        # Preceding vehicle & space headway (meters)
+        n = len(f32_rows)
+        for i in range(n):
+            if has_bev:
+                gxi, gzi, vxi, vzi = ground_cache[i]
+                vmag = math.hypot(vxi, vzi)
+                if vmag >= 0.8:
+                    ux, uz = vxi / vmag, vzi / vmag
+                    best_lon = 1e9
+                    prec_id = -1
+                    for j in range(n):
+                        if i == j:
+                            continue
+                        gxj, gzj, vxj, vzj = ground_cache[j]
+                        dx, dz = gxj - gxi, gzj - gzi
+                        lon = dx * ux + dz * uz
+                        if lon <= 1.0 or lon >= best_lon:
+                            continue
+                        if abs(-dx * uz + dz * ux) > 2.2:
+                            continue
+                        vmag_j = math.hypot(vxj, vzj)
+                        if vmag_j >= 1.5 and (vxj * ux + vzj * uz) < 0.0:
+                            continue
+                        best_lon = lon
+                        prec_id = i32_rows[j][0]
+                    if prec_id != -1:
+                        i32_rows[i][3] = prec_id
+                        f32_rows[i][8] = best_lon
+                    continue
+
+            cxi = (f32_rows[i][0] + f32_rows[i][2]) * 0.5
+            cyi = (f32_rows[i][1] + f32_rows[i][3]) * 0.5
+            wi = max(f32_rows[i][2] - f32_rows[i][0], 20.0)
+            best_dy = 1e9
+            prec_id = -1
+            prec_idx = -1
+            for j in range(n):
+                if i == j:
+                    continue
+                cxj = (f32_rows[j][0] + f32_rows[j][2]) * 0.5
+                cyj = (f32_rows[j][1] + f32_rows[j][3]) * 0.5
+                if abs(cxj - cxi) > wi * 1.2:
+                    continue
+                dy = cyi - cyj
+                if 0.0 < dy < best_dy:
+                    best_dy = dy
+                    prec_id = i32_rows[j][0]
+                    prec_idx = j
+            if prec_id != -1:
+                i32_rows[i][3] = prec_id
+                if has_bev and prec_idx >= 0:
+                    f32_rows[i][8] = math.hypot(
+                        ground_cache[prec_idx][0] - ground_cache[i][0],
+                        ground_cache[prec_idx][1] - ground_cache[i][1],
+                    )
+                else:
+                    f32_rows[i][8] = best_dy * self.pixel_to_meter * self._perspective_scale(cyi)
 
         # Prune stale
         self.entries = [(t, i) for t, i in self.entries if t > ts - 60.0]
         self.exits = [(t, i) for t, i in self.exits if t > ts - 60.0]
-        for tid in [k for k, v in self.tracks.items() if ts - v["last_seen"] > 3.0]:
+        for tid in [k for k, v in self.tracks.items() if ts - v["last_seen"] > 10.0]:
             del self.tracks[tid]
 
         ec, xc = len(self.entries), len(self.exits)
@@ -261,13 +489,14 @@ class PyStreamEngine:
     def __init__(self, max_streams: int, frame_w: int = 640, frame_h: int = 480,
                  high_thresh: float = 0.45, low_thresh: float = 0.15, new_thresh: float = 0.50,
                  track_buffer: int = 30, match_thresh: float = 0.80,
-                 pixel_to_meter: float = 0.05, cold_start_kmh: float = 25.0,
+                 pixel_to_meter: float = 0.05, cold_start_kmh: float = 0.0,
                  static_thresh_kmh: float = 2.0, static_timeout_s: float = 2.0,
-                 zone_margin: float = 0.15):
+                 zone_margin: float = 0.15, anchor_y_ratio: float = 0.98):
         self.max_streams = max_streams
         self._streams = [
             _PyStreamState(frame_w, frame_h, high_thresh, low_thresh, pixel_to_meter,
-                           cold_start_kmh, static_thresh_kmh, static_timeout_s, zone_margin)
+                           cold_start_kmh, static_thresh_kmh, static_timeout_s, zone_margin,
+                           anchor_y_ratio)
             for _ in range(max_streams)
         ]
 
@@ -280,10 +509,20 @@ class PyStreamEngine:
             s.reset()
 
     def set_bev_matrix(self, slot_idx: int, mat: np.ndarray) -> None:
-        pass
+        if 0 <= slot_idx < self.max_streams:
+            self._streams[slot_idx].set_bev_matrix(mat)
+
+    def clear_bev_matrix(self, slot_idx: int) -> None:
+        if 0 <= slot_idx < self.max_streams:
+            self._streams[slot_idx].clear_bev_matrix()
 
     def set_vp_y(self, slot_idx: int, vp_y: float) -> None:
-        pass
+        if 0 <= slot_idx < self.max_streams:
+            self._streams[slot_idx].set_vp_y(vp_y)
+
+    def set_anchor_y_ratio(self, slot_idx: int, ratio: float) -> None:
+        if 0 <= slot_idx < self.max_streams:
+            self._streams[slot_idx].set_anchor_y_ratio(ratio)
 
     def total_ids_issued(self, slot_idx: int) -> int:
         if 0 <= slot_idx < self.max_streams:
@@ -298,7 +537,6 @@ class PyStreamEngine:
         flat_dets: np.ndarray,
         predict_only_flags: np.ndarray,
     ):
-        # Fallback treats predict-only frames as keeping last known boxes without new dets
         return self.process_batch(slot_indices, timestamps, det_offsets, flat_dets)
 
     def process_batch(
