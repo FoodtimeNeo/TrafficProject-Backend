@@ -322,6 +322,7 @@ class _PyStreamState:
 
             st = self.tracks.get(tid)
             if st is None:
+                s_clamped = max(0.05, min(1.0, score))
                 st = {
                     "box": [x1, y1, x2, y2],
                     "traj": [(gx, gz, cx, anchor_y, sig_m, ts)],
@@ -338,6 +339,8 @@ class _PyStreamState:
                     "in_zone": (self.zx1 < cx < self.zx2 and self.zy1 < cy_mid < self.zy2),
                     "has_valid_speed": False,
                     "has_prev_vel": False,
+                    "class_id": cid,
+                    "class_votes": {cid: s_clamped * s_clamped},
                 }
                 self.tracks[tid] = st
             else:
@@ -348,6 +351,18 @@ class _PyStreamState:
                 while len(st["traj"]) > 3 and st["traj"][0][5] < cutoff_max:
                     st["traj"].pop(0)
                 st["last_seen"] = ts
+                # Confidence-squared EMA class voting with hysteresis lock (parity with C++20 ByteTrack)
+                votes = st["class_votes"]
+                for k_c in list(votes.keys()):
+                    votes[k_c] *= 0.96
+                s_clamped = max(0.05, min(1.0, score))
+                w_scale = 1.0 if score >= self.high_thresh else 0.25
+                votes[cid] = votes.get(cid, 0.0) + (s_clamped * s_clamped) * w_scale
+                best_cls = max(votes, key=votes.get)
+                cur_cls = st["class_id"]
+                if best_cls != cur_cls and votes[best_cls] > votes.get(cur_cls, 0.0) * 1.35 + 0.25:
+                    st["class_id"] = best_cls
+            stable_cid = st["class_id"]
 
             sec_id = 1 if cx < st["prev_cx"] else 0
             st["prev_cx"] = cx
@@ -467,7 +482,7 @@ class _PyStreamState:
             st["in_zone"] = is_in
 
             f32_rows.append([x1, y1, x2, y2, score, vel_kmh, vel_mps, st["accel"], 0.0])
-            i32_rows.append([tid, cid, sec_id, -1])
+            i32_rows.append([tid, stable_cid, sec_id, -1])
             ground_cache.append((gx, gz, st["vx_mps"], st["vz_mps"]))
             speeds.append(vel_kmh)
 

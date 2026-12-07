@@ -931,6 +931,55 @@ def test_hybrid_cv_verifier_and_low_freq_transformer_auditor():
     assert len(merged) == 1 and verifier.stats.transformer_rescued == 1
 
 
+@pytest.mark.parametrize("use_native", [True, False])
+def test_track_class_voting_prevents_flicker_and_allows_true_correction(use_native):
+    """Verify confidence-squared EMA class voting eliminates single/multi-frame flicker in C++ & Python."""
+    if use_native and not NATIVE_AVAILABLE:
+        pytest.skip("Native extension not built")
+    engine, _ = create_stream_engine(use_native=use_native, max_streams=1, frame_w=640, frame_h=360)
+
+    def step(ts, x1, score, cls_id):
+        dets = np.array([[x1, 150.0, x1 + 70.0, 210.0, score, float(cls_id)]], dtype=np.float32)
+        _, _, i32, _ = engine.process_batch(
+            np.array([0], dtype=np.int32),
+            np.array([ts], dtype=np.float64),
+            np.array([0, 1], dtype=np.int32),
+            dets,
+        )
+        return int(i32[0, 1]) if len(i32) else -1
+
+    # Scenario A: Established Car (cls=1, conf=0.88 x 6 frames) followed by 3 noisy Truck frames (0.30/0.55)
+    # must stay locked on Car (cls=1) with zero flicker!
+    ts = 10.0
+    x = 100.0
+    for _ in range(6):
+        ts += 1.0 / 15.0
+        x += 3.0
+        assert step(ts, x, 0.88, 1) == 1
+
+    for noisy_conf in (0.30, 0.55, 0.52):
+        ts += 1.0 / 15.0
+        x += 3.0
+        assert step(ts, x, noisy_conf, 3) == 1, "Noisy minority detections must not cause class flickering"
+
+    # Scenario B: Genuine early misread (1 weak Car @ 0.52) followed by strong consistent Truck (0.92 x 6)
+    # should smoothly correct ONCE to Truck (cls=3) and stay locked!
+    engine.reset_stream(0)
+    ts = 20.0
+    x = 120.0
+    assert step(ts, x, 0.52, 1) == 1
+    out_cls = []
+    for _ in range(6):
+        ts += 1.0 / 15.0
+        x += 3.0
+        out_cls.append(step(ts, x, 0.92, 3))
+    assert out_cls[-1] == 3, f"Expected genuine close-up Truck correction, got {out_cls}"
+    # Verify monotone switch (at most 1 class transition, never ping-ponging back to Car!)
+    transitions = sum(1 for a, b in zip(out_cls, out_cls[1:]) if a != b)
+    assert transitions <= 1
+
+
+
 
 
 

@@ -81,6 +81,12 @@ private:
         BoxKalmanFilter::Mat8 cov{};
         std::array<float, 4> tlwh{}; // x, y, w, h
 
+        // Confidence-squared EMA class evidence + hysteresis lock to prevent class-label flickering
+        static constexpr int kMaxVotedClasses = 16;
+        std::array<float, kMaxVotedClasses> class_votes{};
+        void init_class(int32_t det_cls, float det_score);
+        void update_class(int32_t det_cls, float det_score, float weight_scale = 1.0f);
+
         std::array<float, 4> current_tlbr() const;
         static BoxKalmanFilter::Vec4 tlwh_to_xyah(const std::array<float, 4>& tlwh);
         static std::array<float, 4> tlbr_to_tlwh(float x1, float y1, float x2, float y2);

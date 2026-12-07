@@ -204,6 +204,49 @@ std::array<float, 4> NativeByteTracker::STrack::current_tlbr() const {
     return {tlwh[0], tlwh[1], tlwh[0] + tlwh[2], tlwh[1] + tlwh[3]};
 }
 
+void NativeByteTracker::STrack::init_class(int32_t det_cls, float det_score) {
+    class_votes.fill(0.0f);
+    class_id = det_cls;
+    if (det_cls >= 0 && det_cls < kMaxVotedClasses) {
+        float s = std::clamp(det_score, 0.05f, 1.0f);
+        class_votes[static_cast<size_t>(det_cls)] = s * s;
+    }
+}
+
+void NativeByteTracker::STrack::update_class(int32_t det_cls, float det_score, float weight_scale) {
+    if (det_cls < 0 || det_cls >= kMaxVotedClasses) {
+        if (weight_scale >= 1.0f && det_score >= 0.65f) {
+            class_id = det_cls;
+        }
+        return;
+    }
+    // Gentle exponential decay (~25-frame effective horizon) so genuine close-up views can correct
+    // early far-field mistakes while single/brief noisy detections can never flip a locked track.
+    for (float& v : class_votes) {
+        v *= 0.96f;
+    }
+    float s = std::clamp(det_score, 0.05f, 1.0f);
+    class_votes[static_cast<size_t>(det_cls)] += (s * s) * weight_scale;
+
+    int32_t best_cls = class_id;
+    float best_vote = -1.0f;
+    for (int i = 0; i < kMaxVotedClasses; ++i) {
+        if (class_votes[static_cast<size_t>(i)] > best_vote) {
+            best_vote = class_votes[static_cast<size_t>(i)];
+            best_cls = i;
+        }
+    }
+    if (class_id < 0 || class_id >= kMaxVotedClasses) {
+        class_id = best_cls;
+        return;
+    }
+    float cur_vote = class_votes[static_cast<size_t>(class_id)];
+    // Hysteresis margin: require 35% lead + 0.25 evidence advantage before switching class!
+    if (best_cls != class_id && best_vote > cur_vote * 1.35f + 0.25f) {
+        class_id = best_cls;
+    }
+}
+
 float NativeByteTracker::compute_iou(const std::array<float, 4>& a, const std::array<float, 4>& b) {
     float ix1 = std::max(a[0], b[0]);
     float iy1 = std::max(a[1], b[1]);
@@ -422,7 +465,7 @@ std::vector<TrackOutput> NativeByteTracker::update(const DetBox* dets, int n_det
         kf_.update(trk.mean, trk.cov, STrack::tlwh_to_xyah(tlwh));
         trk.tlwh = tlwh;
         trk.score = det.score;
-        trk.class_id = det.class_id;
+        trk.update_class(det.class_id, det.score, 1.0f);
         trk.frame_id = frame_id_;
         trk.is_activated = true;
         if (trk.state == TrackState::Tracked) {
@@ -459,7 +502,8 @@ std::vector<TrackOutput> NativeByteTracker::update(const DetBox* dets, int n_det
         kf_.update(trk.mean, trk.cov, STrack::tlwh_to_xyah(tlwh));
         trk.tlwh = tlwh;
         trk.score = det.score;
-        trk.class_id = det.class_id;
+        // Stage-2 low-confidence recovery boxes carry 0.25x class weight so occlusions never flip labels
+        trk.update_class(det.class_id, det.score, 0.25f);
         trk.frame_id = frame_id_;
         trk.is_activated = true;
         trk.state = TrackState::Tracked;
@@ -491,7 +535,7 @@ std::vector<TrackOutput> NativeByteTracker::update(const DetBox* dets, int n_det
         kf_.update(trk.mean, trk.cov, STrack::tlwh_to_xyah(tlwh));
         trk.tlwh = tlwh;
         trk.score = det.score;
-        trk.class_id = det.class_id;
+        trk.update_class(det.class_id, det.score, 1.0f);
         trk.frame_id = frame_id_;
         trk.is_activated = true;
         trk.state = TrackState::Tracked;
@@ -508,7 +552,7 @@ std::vector<TrackOutput> NativeByteTracker::update(const DetBox* dets, int n_det
         trk.tlwh = STrack::tlbr_to_tlwh(det.x1, det.y1, det.x2, det.y2);
         kf_.initiate(STrack::tlwh_to_xyah(trk.tlwh), trk.mean, trk.cov);
         trk.score = det.score;
-        trk.class_id = det.class_id;
+        trk.init_class(det.class_id, det.score);
         trk.frame_id = frame_id_;
         trk.start_frame = frame_id_;
         trk.tracklet_len = 0;

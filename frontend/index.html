@@ -331,9 +331,67 @@
       renderPreviewTiles();
     }
 
+    let previewEpoch = 0;
+    const tileAborts = new Map();
+    const tileBlobUrls = new Map();
+
+    function stopAllPreviewLoops() {
+      previewEpoch += 1;
+      for (const ctrl of tileAborts.values()) {
+        try { ctrl.abort(); } catch (e) {}
+      }
+      tileAborts.clear();
+      for (const url of tileBlobUrls.values()) {
+        try { URL.revokeObjectURL(url); } catch (e) {}
+      }
+      tileBlobUrls.clear();
+    }
+
+    async function runTilePreviewLoop(cid, epoch, startDelayMs) {
+      if (startDelayMs > 0) {
+        await new Promise(r => setTimeout(r, startDelayMs));
+      }
+      const targetIntervalMs = 68; // ~14-15 FPS smooth preview sharing pooled HTTP/1.1 Keep-Alive sockets
+      while (epoch === previewEpoch) {
+        const t0 = performance.now();
+        const img = document.getElementById(`img-${cid}`);
+        if (!img) break;
+        const ctrl = new AbortController();
+        tileAborts.set(cid, ctrl);
+        const ovl = overlayMode === "server" ? "true" : "false";
+        const url = `/api/v1/streams/${encodeURIComponent(cid)}/frame.jpg?overlay=${ovl}&style=${encodeURIComponent(boxStyle)}&_=${Date.now()}`;
+        try {
+          const res = await fetch(url, { cache: "no-store", signal: ctrl.signal });
+          if (epoch !== previewEpoch) break;
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const blob = await res.blob();
+          if (epoch !== previewEpoch) break;
+          const objUrl = URL.createObjectURL(blob);
+          const prevUrl = tileBlobUrls.get(cid);
+          img.src = objUrl;
+          try {
+            await img.decode();
+          } catch (e) {}
+          if (epoch !== previewEpoch) {
+            URL.revokeObjectURL(objUrl);
+            break;
+          }
+          tileBlobUrls.set(cid, objUrl);
+          if (prevUrl) {
+            URL.revokeObjectURL(prevUrl);
+          }
+          syncStageAspect(cid, img.naturalWidth, img.naturalHeight);
+          const waitMs = Math.max(12, targetIntervalMs - (performance.now() - t0));
+          await new Promise(r => setTimeout(r, waitMs));
+        } catch (e) {
+          if (epoch !== previewEpoch || (e && e.name === "AbortError")) break;
+          await new Promise(r => setTimeout(r, 350));
+        }
+      }
+    }
+
     function setBoxStyle(style) {
       boxStyle = ["3d", "corners", "rect"].includes(style) ? style : "3d";
-      if (overlayMode === "server") renderPreviewTiles();
     }
 
     function getBoxColor(b) {
@@ -364,8 +422,9 @@
     }
 
     function renderPreviewTiles() {
+      stopAllPreviewLoops();
+      const myEpoch = previewEpoch;
       const grid = document.getElementById("previewGrid");
-      const overlayQuery = overlayMode === "server" ? `&overlay=true&style=${encodeURIComponent(boxStyle)}` : "";
       grid.innerHTML = pinnedStreams.map(cid => `
         <div class="cam-tile" data-cid="${cid}">
           <div class="cam-tile-hdr">
@@ -373,11 +432,14 @@
             <button class="pin-btn" onclick="togglePin('${cid}')">关闭</button>
           </div>
           <div class="cam-stage" id="stage-${cid}">
-            <img id="img-${cid}" src="/api/v1/streams/${encodeURIComponent(cid)}/mjpeg?fps=15${overlayQuery}" alt="${cid}" onload="syncStageAspect('${cid}', this.naturalWidth, this.naturalHeight)" />
-            <canvas id="cvs-${cid}" width="640" height="480" style="${overlayMode === 'server' ? 'display:none' : ''}"></canvas>
+            <img id="img-${cid}" alt="${cid}" />
+            <canvas id="cvs-${cid}" width="640" height="360" style="${overlayMode === 'server' ? 'display:none' : ''}"></canvas>
           </div>
         </div>
       `).join("");
+      pinnedStreams.forEach((cid, i) => {
+        runTilePreviewLoop(cid, myEpoch, i * 16);
+      });
       sendSubscription();
     }
 
