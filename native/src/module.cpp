@@ -285,6 +285,42 @@ PYBIND11_MODULE(yolobase_native, m) {
                  return py::make_tuple(static_cast<int>(n), slots, fids, ts);
              },
              py::arg("dst_batch"), py::arg("max_batch"), py::arg("only_updated") = true)
+        .def("pack_batch_selected",
+             [](NativeFrameHub& self,
+                py::array_t<uint8_t, py::array::c_style> dst_batch,
+                int max_batch,
+                py::array_t<uint8_t, py::array::c_style | py::array::forcecast> copy_mask,
+                bool only_updated) {
+                 auto buf = dst_batch.request(true);
+                 auto mask_buf = copy_mask.request();
+                 if (static_cast<int>(mask_buf.size) < self.max_streams()) {
+                     throw std::invalid_argument("copy_mask length must be >= max_streams");
+                 }
+                 int max_copy = static_cast<int>(static_cast<size_t>(buf.size) / self.frame_bytes());
+                 uint8_t* dst = static_cast<uint8_t*>(buf.ptr);
+                 const uint8_t* mask_ptr = static_cast<const uint8_t*>(mask_buf.ptr);
+                 std::vector<BatchSlotMeta> meta;
+                 std::vector<uint8_t> copied_flags;
+                 int copied_count = 0;
+                 {
+                     py::gil_scoped_release release;
+                     meta = self.pack_batch_selected_raw(
+                         dst, max_batch, max_copy, mask_ptr, only_updated, copied_flags, copied_count);
+                 }
+                 py::ssize_t n = static_cast<py::ssize_t>(meta.size());
+                 py::array_t<int32_t> slots(n);
+                 py::array_t<int64_t> fids(n);
+                 py::array_t<double> ts(n);
+                 py::array_t<uint8_t> cflags(n);
+                 for (py::ssize_t i = 0; i < n; ++i) {
+                     slots.mutable_at(i) = meta[i].slot_index;
+                     fids.mutable_at(i) = meta[i].frame_id;
+                     ts.mutable_at(i) = meta[i].timestamp;
+                     cflags.mutable_at(i) = copied_flags[static_cast<size_t>(i)];
+                 }
+                 return py::make_tuple(static_cast<int>(n), copied_count, slots, fids, ts, cflags);
+             },
+             py::arg("dst_batch"), py::arg("max_batch"), py::arg("copy_mask"), py::arg("only_updated") = true)
         .def("read_latest",
              [](const NativeFrameHub& self, int slot_idx) -> py::tuple {
                  py::array_t<uint8_t> out({self.height(), self.width(), self.channels()});

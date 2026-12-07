@@ -92,6 +92,56 @@ class PyFrameHub:
             np.asarray(ts, dtype=np.float64),
         )
 
+    def pack_batch_selected(
+        self,
+        dst_batch: np.ndarray,
+        max_batch: int,
+        copy_mask: np.ndarray,
+        only_updated: bool = True,
+    ) -> tuple[int, int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        limit = min(max_batch, self.max_streams)
+        max_copy = int(dst_batch.shape[0])
+        slots, fids, ts, cflags = [], [], [], []
+        start = self._cursor
+        packed = 0
+        copied = 0
+        for offset in range(self.max_streams):
+            if packed >= limit:
+                break
+            idx = (start + offset) % self.max_streams
+            if self._versions[idx] == 0:
+                continue
+            if only_updated and self._versions[idx] <= self._consumed[idx]:
+                continue
+            want_copy = bool(copy_mask[idx])
+            if want_copy and copied >= max_copy:
+                continue
+            with self._locks[idx]:
+                f = self._frames[idx]
+                if f is None:
+                    continue
+                if want_copy:
+                    dst_batch[copied] = f
+                fid = self._frame_ids[idx]
+                t = self._timestamps[idx]
+                self._consumed[idx] = self._versions[idx]
+            slots.append(idx)
+            fids.append(fid)
+            ts.append(t)
+            cflags.append(1 if want_copy else 0)
+            if want_copy:
+                copied += 1
+            packed += 1
+            self._cursor = (idx + 1) % self.max_streams
+        return (
+            packed,
+            copied,
+            np.asarray(slots, dtype=np.int32),
+            np.asarray(fids, dtype=np.int64),
+            np.asarray(ts, dtype=np.float64),
+            np.asarray(cflags, dtype=np.uint8),
+        )
+
     def read_latest(self, slot_idx: int):
         with self._locks[slot_idx]:
             if self._frames[slot_idx] is None:

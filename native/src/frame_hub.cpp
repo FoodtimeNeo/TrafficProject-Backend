@@ -91,6 +91,61 @@ std::vector<BatchSlotMeta> NativeFrameHub::pack_batch_raw(uint8_t* dst, int max_
     return meta;
 }
 
+std::vector<BatchSlotMeta> NativeFrameHub::pack_batch_selected_raw(
+    uint8_t* dst,
+    int max_batch,
+    int max_copy,
+    const uint8_t* copy_mask_by_slot,
+    bool only_updated,
+    std::vector<uint8_t>& out_copied_flags,
+    int& out_copied_count) {
+    std::vector<BatchSlotMeta> meta;
+    out_copied_flags.clear();
+    out_copied_count = 0;
+    if (max_batch <= 0) return meta;
+    int limit = std::min(max_batch, max_streams_);
+    meta.reserve(static_cast<size_t>(limit));
+    out_copied_flags.reserve(static_cast<size_t>(limit));
+
+    int start = scan_cursor_;
+    int packed = 0;
+    for (int offset = 0; offset < max_streams_ && packed < limit; ++offset) {
+        int idx = (start + offset) % max_streams_;
+        Slot& s = *slots_[idx];
+        uint64_t ver = s.version.load(std::memory_order_acquire);
+        if (ver == 0) continue;
+        if (only_updated && ver <= s.consumed_version.load(std::memory_order_relaxed)) {
+            continue;
+        }
+        const bool want_copy = (copy_mask_by_slot != nullptr && copy_mask_by_slot[idx] != 0);
+        if (want_copy && out_copied_count >= max_copy) {
+            // Destination detect buffer is full; leave this detect slot for the next cycle
+            continue;
+        }
+        int64_t fid = -1;
+        double ts = 0.0;
+        {
+            std::lock_guard<std::mutex> lk(s.mtx);
+            ver = s.version.load(std::memory_order_relaxed);
+            if (want_copy) {
+                std::memcpy(dst + static_cast<size_t>(out_copied_count) * frame_bytes_,
+                            s.buf[s.front].data(), frame_bytes_);
+            }
+            fid = s.frame_id;
+            ts = s.timestamp;
+        }
+        s.consumed_version.store(ver, std::memory_order_release);
+        meta.push_back({idx, fid, ts});
+        out_copied_flags.push_back(want_copy ? 1 : 0);
+        if (want_copy) {
+            ++out_copied_count;
+        }
+        ++packed;
+        scan_cursor_ = (idx + 1) % max_streams_;
+    }
+    return meta;
+}
+
 int64_t NativeFrameHub::read_latest_raw(int slot_idx, uint8_t* dst, size_t nbytes, double* out_ts) const {
     if (slot_idx < 0 || slot_idx >= max_streams_) return -1;
     if (nbytes != frame_bytes_) return -1;

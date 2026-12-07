@@ -15,7 +15,7 @@ inference:
   use_cuda_graph: true
   fused_preprocess: true
   overlap_postprocess: true
-  detect_stride: 1
+  detect_stride: 2
   roi: [0.0, 0.0, 1.0, 1.0]
   calib_dir: ""
   calib_images: 64
@@ -23,7 +23,7 @@ inference:
   iou_threshold: 0.45
   max_det: 100
   batch_size: 30
-  batch_collect_ms: 8.0
+  batch_collect_ms: 0.0
   engine_cache_dir: "models/cache"
   # COCO traffic classes: person(0), bicycle(1), car(2), motorcycle(3), bus(5), truck(7)
   class_filter: [0, 1, 2, 3, 5, 7]
@@ -36,9 +36,9 @@ tracking:
   track_high_thresh: 0.45
   track_low_thresh: 0.15
   new_track_thresh: 0.50
-  track_buffer: 30
+  track_buffer: 45
   match_thresh: 0.80
-  frame_rate: 15
+  frame_rate: 30
 
 analytics:
   pixel_to_meter: 0.05
@@ -53,9 +53,9 @@ ingest:
   decoder: "opencv"
   mode: "rtsp"
   num_streams: 30
-  fps: 15
-  width: 1280
-  height: 720
+  fps: 35
+  width: 640
+  height: 360
   decoder_threads: 1
   streams:
     - { id: "cam01", name: "Sandbox Cam 01", url: "rtsp://127.0.0.1:8554/cam01" }

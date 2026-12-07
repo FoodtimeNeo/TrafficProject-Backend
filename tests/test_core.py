@@ -725,5 +725,59 @@ def test_bev_kinematics_accuracy_outlier_rejection_static_and_headway(use_native
     assert headways and abs(np.median(headways) - 18.0) < 2.0, f"BEV ground headway off: {headways}"
 
 
+@pytest.mark.parametrize("use_native", [True, False])
+def test_frame_hub_pack_batch_selected_zero_copy_stride(use_native):
+    """Verify pack_batch_selected copies ONLY masked detect slots and honors max_copy cap."""
+    if use_native and not NATIVE_AVAILABLE:
+        pytest.skip("Native extension not built")
+    hub, _ = create_frame_hub(6, 16, 24, 3, use_native=use_native)
+    for slot in range(6):
+        hub.push_frame(slot, np.full((16, 24, 3), 20 + slot, dtype=np.uint8), 100 + slot, 1.0 + slot * 0.01)
+
+    # Mask: even slots detect (0, 2, 4), odd slots predict-only (1, 3, 5); cap detect dst at 2 frames!
+    mask = np.array([1, 0, 1, 0, 1, 0], dtype=np.uint8)
+    dst = np.zeros((2, 16, 24, 3), dtype=np.uint8)
+    cnt, copied, slots, fids, ts, cflags = hub.pack_batch_selected(dst, 6, mask, True)
+    assert copied == 2
+    assert cnt == 5  # slots 0, 1, 2, 3, 5 packed; slot 4 deferred because max_copy=2 was reached!
+    assert 4 not in slots.tolist()
+    assert int(dst[0, 0, 0, 0]) == 20 and int(dst[1, 0, 0, 0]) == 22
+    assert int(cflags.sum()) == 2
+    assert hub.ready_count() == 1  # slot 4 remains ready for next cycle
+
+    # Next cycle picks up slot 4 cleanly
+    cnt2, copied2, slots2, _, _, cflags2 = hub.pack_batch_selected(dst, 6, mask, True)
+    assert (cnt2, copied2, slots2.tolist(), cflags2.tolist()) == (1, 1, [4], [1])
+    assert int(dst[0, 0, 0, 0]) == 24
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required for fused letterbox")
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+def test_fused_letterbox_fp16_and_fp32_match_pytorch(dtype):
+    """Verify single-pass CuPy letterbox (FP32 & FP16) matches PyTorch reference with zero VRAM churn."""
+    pytest.importorskip("cupy")
+    from yolobase.inference.base import gpu_preprocess_batch
+    from yolobase.inference.fused_letterbox import make_fused_preprocessor
+
+    rng = np.random.default_rng(123)
+    host = torch.from_numpy(rng.integers(0, 256, (4, 360, 640, 3), dtype=np.uint8)).pin_memory()
+    dst = torch.empty((4, 3, 384, 640), dtype=dtype, device="cuda:0")
+    fused = make_fused_preprocessor(dst)
+
+    half = dtype == torch.float16
+    ref, s_ref, pl_ref, pt_ref, _, _ = gpu_preprocess_batch(
+        host, 3, device=torch.device("cuda:0"), half=half, imgsz=640, stride=32, roi=[0.0, 0.0, 1.0, 1.0]
+    )
+    out, s_out, pl_out, pt_out, _, _ = fused(
+        host, 3, device=torch.device("cuda:0"), half=half, imgsz=640, stride=32, roi=[0.0, 0.0, 1.0, 1.0]
+    )
+    torch.cuda.synchronize()
+    assert (s_out, pl_out, pt_out) == (s_ref, pl_ref, pt_ref)
+    assert out.dtype == dtype and out.shape == ref.shape
+    max_diff = float((out.float() - ref.float()).abs().max().item())
+    assert max_diff < (2e-3 if half else 1e-5), f"Fused letterbox ({dtype}) max_diff={max_diff}"
+
+
+
 
 

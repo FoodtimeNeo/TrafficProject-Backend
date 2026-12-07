@@ -211,7 +211,7 @@ class TensorRTEngine(BaseInferenceEngine):
         )
         self._out_bufs: dict[str, torch.Tensor] = {}
         self._preprocess = gpu_preprocess_batch
-        if fused_preprocess and self._input_dtype == torch.float32 and self.roi == [0., 0., 1., 1.]:
+        if fused_preprocess and self._input_dtype in (torch.float32, torch.float16) and self.roi == [0., 0., 1., 1.]:
             from yolobase.inference.fused_letterbox import make_fused_preprocessor
 
             self._preprocess = make_fused_preprocessor(self._static_in_buf)

@@ -38,6 +38,18 @@ public:
     // If only_updated is true, only slots whose version > last_consumed_version are packed.
     std::vector<BatchSlotMeta> pack_batch_raw(uint8_t* dst, int max_batch, bool only_updated);
 
+    // Zero-copy strided packing: consumes up to max_batch updated slots, but ONLY copies
+    // pixels into dst (capacity max_copy frames) for slots where copy_mask_by_slot[slot] != 0.
+    // Predict-only slots read only (frame_id, timestamp) metadata with zero pixel memcpy!
+    std::vector<BatchSlotMeta> pack_batch_selected_raw(
+        uint8_t* dst,
+        int max_batch,
+        int max_copy,
+        const uint8_t* copy_mask_by_slot,
+        bool only_updated,
+        std::vector<uint8_t>& out_copied_flags,
+        int& out_copied_count);
+
     // Copy latest frame from slot_idx into dst (H*W*C bytes). Returns frame_id or -1 if empty.
     int64_t read_latest_raw(int slot_idx, uint8_t* dst, size_t nbytes, double* out_ts) const;
 

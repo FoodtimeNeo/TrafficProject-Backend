@@ -218,12 +218,18 @@ class YoloPipeline:
             self._apply_stream_calibrations(w, h)
 
             allocation = {"device": "cuda:0"} if device_frames else {"pin_memory": torch.cuda.is_available()}
-            self._pack_frames = torch.empty((pack_cap, h, w, 3), dtype=torch.uint8, **allocation)
-            self._detect_frames = (
-                self._pack_frames
-                if detect_stride == 1
-                else torch.empty((pack_cap, h, w, 3), dtype=torch.uint8, **allocation)
-            )
+            use_selected_pack = (detect_stride > 1) and hasattr(self._hub, "pack_batch_selected")
+            if use_selected_pack:
+                # Zero-copy strided path: allocate ONLY the compact GPU-detect pinned staging buffer!
+                self._detect_frames = torch.empty((gpu_max_batch, h, w, 3), dtype=torch.uint8, **allocation)
+                self._pack_frames = self._detect_frames
+            else:
+                self._pack_frames = torch.empty((pack_cap, h, w, 3), dtype=torch.uint8, **allocation)
+                self._detect_frames = (
+                    self._pack_frames
+                    if detect_stride == 1
+                    else torch.empty((pack_cap, h, w, 3), dtype=torch.uint8, **allocation)
+                )
 
             model_path = str(cfg.resolve_path(cfg.inference.model_path))
             cache_dir = str(cfg.resolve_path(cfg.inference.engine_cache_dir))
@@ -242,7 +248,7 @@ class YoloPipeline:
                 conf_threshold=cfg.inference.conf_threshold,
                 iou_threshold=cfg.inference.iou_threshold,
                 max_det=cfg.inference.max_det,
-                max_batch=gpu_max_batch if detect_stride == 1 else pack_cap,
+                max_batch=gpu_max_batch if (detect_stride == 1 or use_selected_pack) else pack_cap,
                 frame_h=h,
                 frame_w=w,
                 class_filter=cfg.inference.class_filter,
@@ -511,11 +517,14 @@ class YoloPipeline:
 
     def _detected_batches(self):
         cfg = self.config
-        pack_cap = int(self._pack_frames.shape[0])
+        n_streams = len(self._stream_ids)
+        pack_cap = max(1, min(cfg.inference.batch_size, n_streams))
         collect_s = max(0.0, cfg.inference.batch_collect_ms / 1000.0)
         detect_stride = max(1, int(cfg.inference.detect_stride))
+        use_selected_pack = (detect_stride > 1) and hasattr(self._hub, "pack_batch_selected")
         pack_view = self._pack_frames if self._pack_frames.is_cuda else self._pack_frames.numpy()
         detect_view = self._detect_frames if self._detect_frames.is_cuda else self._detect_frames.numpy()
+        copy_mask = np.ones(n_streams, dtype=np.uint8)
 
         while self._running:
             if self._hub.ready_count() == 0:
@@ -539,14 +548,12 @@ class YoloPipeline:
 
             t_cycle0 = time.perf_counter()
 
-            # Pack the latest frames into the reusable CPU-pinned or CUDA batch.
-            count, slots, fids, timestamps = self._hub.pack_batch(pack_view, pack_cap)
-            if count == 0:
-                continue
-            t_pack1 = time.perf_counter()
-
-            # Stage 2: GPU Inference (full batch or staggered detect_stride subset)
+            # Stage 1 & 2: Pack latest frames and run GPU inference
             if detect_stride == 1:
+                count, slots, fids, timestamps = self._hub.pack_batch(pack_view, pack_cap)
+                if count == 0:
+                    continue
+                t_pack1 = time.perf_counter()
                 predict_flags = None
                 gpu_count = count
                 try:
@@ -556,14 +563,59 @@ class YoloPipeline:
                     continue
                 full_offsets = inf_res.det_offsets
                 full_dets = inf_res.flat_dets
+            elif use_selected_pack:
+                # Zero-copy strided packing: ONLY copy pixels for slots due for GPU detection!
+                for slot in range(n_streams):
+                    tick = self._slot_tick[slot]
+                    copy_mask[slot] = 1 if (tick < 2 or (tick % detect_stride) == 0) else 0
+                count, gpu_count, slots, fids, timestamps, copied_flags = self._hub.pack_batch_selected(
+                    detect_view, pack_cap, copy_mask
+                )
+                if count == 0:
+                    continue
+                for b in range(count):
+                    slot = int(slots[b])
+                    self._slot_tick[slot] += 1
+                t_pack1 = time.perf_counter()
+                predict_flags = (1 - copied_flags).astype(np.uint8, copy=False)
+
+                if gpu_count > 0:
+                    try:
+                        inf_res = self._gpu_engine.infer_batch(self._detect_frames, gpu_count)
+                    except Exception:
+                        logger.exception("GPU strided batch inference failed")
+                        continue
+                    full_offsets = np.zeros(count + 1, dtype=np.int32)
+                    det_cursor = 0
+                    det_pos = 0
+                    for b in range(count):
+                        if copied_flags[b]:
+                            n_d = int(inf_res.det_offsets[det_cursor + 1] - inf_res.det_offsets[det_cursor])
+                            det_pos += n_d
+                            det_cursor += 1
+                        full_offsets[b + 1] = det_pos
+                    full_dets = inf_res.flat_dets
+                else:
+                    inf_res = BatchInferenceResult(
+                        det_offsets=np.zeros(1, dtype=np.int32),
+                        flat_dets=np.empty((0, 6), dtype=np.float32),
+                        preprocess_ms=0.0,
+                        forward_ms=0.0,
+                        nms_ms=0.0,
+                    )
+                    full_offsets = np.zeros(count + 1, dtype=np.int32)
+                    full_dets = inf_res.flat_dets
             else:
+                count, slots, fids, timestamps = self._hub.pack_batch(pack_view, pack_cap)
+                if count == 0:
+                    continue
+                t_pack1 = time.perf_counter()
                 predict_flags = np.zeros(count, dtype=np.uint8)
                 det_batch_indices: list[int] = []
                 for b in range(count):
                     slot = int(slots[b])
                     tick = self._slot_tick[slot]
                     self._slot_tick[slot] = tick + 1
-                    # Always detect first 2 frames so ByteTrack initializes immediately
                     if tick >= 2 and (tick % detect_stride) != 0:
                         predict_flags[b] = 1
                     else:
@@ -578,7 +630,6 @@ class YoloPipeline:
                     except Exception:
                         logger.exception("GPU strided batch inference failed")
                         continue
-                    # Expand CSR offsets back to full packed batch length (predict-only entries have 0 dets)
                     full_offsets = np.zeros(count + 1, dtype=np.int32)
                     det_cursor = 0
                     det_pos = 0
