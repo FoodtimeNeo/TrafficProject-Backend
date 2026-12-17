@@ -1,0 +1,34 @@
+﻿segment_id,name,risk_score,risk_level,model_sample_score,prior_adjusted_probability_15min,horizon_minutes,forecast_time,reason
+R_URB_MID,城市中轴主干道 (I2↔I1),0.9848,danger,0.461277,9.443173216404345e-05,15,2026-12-15T08:30:00,relative risk rank 98% in this road network
+R_I2_T1,科技园东向主干道 (I2↔T1),0.9394,danger,0.344111,5.7863589535950234e-05,15,2026-12-15T08:30:00,relative risk rank 94% in this road network
+R_I1_T2,商业区东向主干道 (I1↔T2),0.9394,danger,0.344111,5.7863589535950234e-05,15,2026-12-15T08:30:00,relative risk rank 94% in this road network
+R_T1_T2,中央联络线中段 (T1↔T2),0.8939,risk,0.301843,4.768377379944627e-05,15,2026-12-15T08:30:00,relative risk rank 89% in this road network
+R_S_T1,中央联络线南段 (南主线↔T1),0.8636,risk,0.298321,4.689072944454468e-05,15,2026-12-15T08:30:00,relative risk rank 86% in this road network
+R_IC_TO_I2,西南立交转科技园干道,0.8333,risk,0.289953,4.503848102101239e-05,15,2026-12-15T08:30:00,relative risk rank 83% in this road network
+R_P5_I2,西南城区入城大道,0.7879,risk,0.28095,4.309358745411426e-05,15,2026-12-15T08:30:00,relative risk rank 79% in this road network
+R_P7_I1,西北城区商业大道,0.7879,risk,0.28095,4.309358745411426e-05,15,2026-12-15T08:30:00,relative risk rank 79% in this road network
+R_I1_NW,商业区接北快速联络道,0.7424,busy,0.27526,4.188951847834068e-05,15,2026-12-15T08:30:00,relative risk rank 74% in this road network
+R_S_BRIDGE,南跨河低桥与卡口西段,0.7121,busy,0.26108,3.896915058510185e-05,15,2026-12-15T08:30:00,bridge road geometry；relative risk rank 71% in this road network
+R_T2_N,中央联络线天桥大道 (T2↔北快速),0.6818,busy,0.258161,3.83819247831469e-05,15,2026-12-15T08:30:00,relative risk rank 68% in this road network
+R_NW_02,北快速路 S 弯入弯段,0.6515,busy,0.25123,3.7005732893339186e-05,15,2026-12-15T08:30:00,expressway road geometry；relative risk rank 65% in this road network
+R_BRIDGE,跨河双塔大桥主跨,0.6212,busy,0.206093,2.863150670012966e-05,15,2026-12-15T08:30:00,bridge road geometry；relative risk rank 62% in this road network
+R_R1_NW,环岛R1西北弧,0.5758,busy,0.156126,2.0405755153230297e-05,15,2026-12-15T08:30:00,relative risk rank 58% in this road network
+R_R1_NE,环岛R1东北弧,0.5758,busy,0.156126,2.0405755153230297e-05,15,2026-12-15T08:30:00,relative risk rank 58% in this road network
+R_TUN_OUT,隧道南引道接环岛段,0.5303,busy,0.141362,1.815831940117355e-05,15,2026-12-15T08:30:00,expressway road geometry；relative risk rank 53% in this road network
+R_IC_OVER,西南互通立交主线上跨东坡,0.5,busy,0.136078,1.7372788001817693e-05,15,2026-12-15T08:30:00,overpass road geometry；relative risk rank 50% in this road network
+R_NW_01,北快速路西入口段,0.4697,normal,0.111759,1.3877350428239325e-05,15,2026-12-15T08:30:00,expressway road geometry；relative risk rank 47% in this road network
+R_S_EAST,南主线龙门卡口东段,0.4394,normal,0.104125,1.2819368927497856e-05,15,2026-12-15T08:30:00,expressway road geometry；relative risk rank 44% in this road network
+R_BR_E,跨河大桥东引桥,0.4091,normal,0.103479,1.2730540222428464e-05,15,2026-12-15T08:30:00,expressway road geometry；relative risk rank 41% in this road network
+R_IC_WEST,西南互通立交主线上跨西坡,0.3788,normal,0.10194,1.2519773567729089e-05,15,2026-12-15T08:30:00,overpass road geometry；relative risk rank 38% in this road network
+R_BR_W,跨河大桥西引桥,0.3485,normal,0.094972,1.1574174685991673e-05,15,2026-12-15T08:30:00,expressway road geometry；relative risk rank 35% in this road network
+R_R1_SW,环岛R1西南弧,0.303,normal,0.088447,1.0701800026355747e-05,15,2026-12-15T08:30:00,relative risk rank 30% in this road network
+R_R1_SE,环岛R1东南弧,0.303,normal,0.088447,1.0701800026355747e-05,15,2026-12-15T08:30:00,relative risk rank 30% in this road network
+R_P6_IN,东南环岛连接线,0.2576,normal,0.086871,1.0492961291387327e-05,15,2026-12-15T08:30:00,relative risk rank 26% in this road network
+R_NE_TURN,东北弯道转隧道引道,0.2273,normal,0.076761,9.17031522140893e-06,15,2026-12-15T08:30:00,expressway road geometry；relative risk rank 23% in this road network
+R_P3_IN,东高速主线入口,0.197,normal,0.073577,8.759716115497198e-06,15,2026-12-15T08:30:00,expressway road geometry；relative risk rank 20% in this road network
+R_NS_03,北快速路 S 弯出弯段,0.1667,normal,0.067422,7.973932388908243e-06,15,2026-12-15T08:30:00,expressway road geometry；relative risk rank 17% in this road network
+R_P2_IN,北城际联络线,0.1364,normal,0.032641,3.721664791587399e-06,15,2026-12-15T08:30:00,relative risk rank 14% in this road network
+R_RAMP_SE,立交东南定向匝道,0.1061,normal,0.017579,1.9735611833957655e-06,15,2026-12-15T08:30:00,ramp road geometry；relative risk rank 11% in this road network
+R_P4_IN,南高速主线引道,0.0758,normal,0.016211,1.8174435268648084e-06,15,2026-12-15T08:30:00,expressway road geometry；relative risk rank 8% in this road network
+R_TUNNEL,东山体双洞隧道,0.0455,normal,0.014832,1.6605929495865739e-06,15,2026-12-15T08:30:00,tunnel road geometry；relative risk rank 5% in this road network
+R_RAMP_SW,立交西南定向匝道,0.0152,normal,0.014779,1.6544786102962804e-06,15,2026-12-15T08:30:00,ramp road geometry；relative risk rank 2% in this road network

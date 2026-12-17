@@ -1,0 +1,137 @@
+{
+  "version": "ngsim-us101-q99-0.75",
+  "method": "surrogate_safety_conflict_episode_index",
+  "thresholds": {
+    "ttc_s": 3.0,
+    "drac_mps2": 3.4,
+    "min_closing_speed_mps": 0.5,
+    "min_space_headway_m": 0.5,
+    "max_space_headway_m": 500.0,
+    "min_track_age_s": 0.2
+  },
+  "window": {
+    "duration_s": 15.0,
+    "step_s": 5.0,
+    "risk_scale": 6.492128,
+    "quantile": "q99",
+    "quantile_risk": 0.75,
+    "conflict_definition": "distinct (follower, leader) pairs with TTC<3 s and DRAC>3.4 m/s^2"
+  },
+  "levels": {
+    "normal": 0.25,
+    "busy": 0.5,
+    "risk": 0.75
+  },
+  "source": {
+    "name": "NGSIM US-101",
+    "official_url": "https://data.transportation.gov/Automobiles/Next-Generation-Simulation-NGSIM-Vehicle-Trajector/8ect-6jqj",
+    "mirror": "https://github.com/Rim-El-Ballouli/NGSIM-US-101-trajectory-dataset-smoothing",
+    "mirror_preprocessing": "Savitzky-Golay window 11 (public NGSIM US-101 derivative)",
+    "license": "CC BY-SA 3.0 (official NGSIM data portal)",
+    "segments": [
+      "0750_0805_us101_smoothed_11_.zip",
+      "0805_0820_us101_smoothed_11_.zip",
+      "0820_0835_us101_smoothed_11_.zip"
+    ],
+    "note": "Risk is a relative surrogate-conflict index calibrated on real NGSIM trajectories; it is not a calibrated probability of a crash. The NGSIM Space_Headway field is front-to-front spacing in feet; the script converts it and v_Vel to SI units."
+  },
+  "calibration": {
+    "segments_used": [
+      "0750_0805_us101_smoothed_11_.zip",
+      "0805_0820_us101_smoothed_11_.zip"
+    ],
+    "windows": 330,
+    "window_conflict_count": {
+      "p50": 0.0,
+      "p95": 6.0,
+      "p99": 9.0,
+      "quantile_rule": "q99 / ln(1/(1-0.75))"
+    },
+    "scale": 6.492128,
+    "per_segment": [
+      {
+        "name": "0750_0805_us101_smoothed_11_.zip",
+        "rows": 1048575,
+        "vehicles": 1993,
+        "frames": 8899,
+        "duration_s": 889.8,
+        "danger_rows": 341,
+        "conflict_episodes": 72,
+        "windows": 175,
+        "window_conflict_count": {
+          "mean": 1.2229,
+          "std": 2.1756,
+          "p50": 0.0,
+          "p90": 3.0,
+          "p95": 5.3,
+          "p99": 10.0,
+          "max": 13
+        },
+        "window_risk": {
+          "mean": 0.1359,
+          "p95": 0.5569,
+          "p99": 0.7857,
+          "max": 0.865
+        }
+      },
+      {
+        "name": "0805_0820_us101_smoothed_11_.zip",
+        "rows": 1048575,
+        "vehicles": 1533,
+        "frames": 7887,
+        "duration_s": 788.6,
+        "danger_rows": 486,
+        "conflict_episodes": 61,
+        "windows": 155,
+        "window_conflict_count": {
+          "mean": 1.2516,
+          "std": 2.0434,
+          "p50": 0.0,
+          "p90": 4.6,
+          "p95": 6.0,
+          "p99": 8.0,
+          "max": 9
+        },
+        "window_risk": {
+          "mean": 0.1407,
+          "p95": 0.6031,
+          "p99": 0.7084,
+          "max": 0.75
+        }
+      }
+    ]
+  },
+  "validation": {
+    "segments": [
+      "0820_0835_us101_smoothed_11_.zip"
+    ],
+    "per_segment": [
+      {
+        "name": "0820_0835_us101_smoothed_11_.zip",
+        "rows": 1048575,
+        "vehicles": 1298,
+        "frames": 7180,
+        "duration_s": 717.9,
+        "danger_rows": 361,
+        "conflict_episodes": 62,
+        "windows": 141,
+        "window_conflict_count": {
+          "mean": 1.3546,
+          "std": 2.4002,
+          "p50": 0.0,
+          "p90": 5.0,
+          "p95": 6.0,
+          "p99": 10.0,
+          "max": 11
+        },
+        "window_risk": {
+          "mean": 0.1435,
+          "p95": 0.6031,
+          "p99": 0.7857,
+          "max": 0.8163
+        }
+      }
+    ]
+  },
+  "risk_definition": "risk = 1 - exp(-N/scale), where N is the number of distinct conflicting follower/leader pairs in the trailing 15 s window."
+}

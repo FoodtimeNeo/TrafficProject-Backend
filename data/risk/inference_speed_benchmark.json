@@ -1,0 +1,211 @@
+{
+  "hardware": {
+    "cpu": "AMD Ryzen 9 7945HX",
+    "logical_threads": 32,
+    "pytorch_threads": 8,
+    "gbdt_threads": 8,
+    "device": "CPU"
+  },
+  "protocol": {
+    "large_batch_rows": 10000,
+    "large_batch_repeats": 5,
+    "small_batch_rows": 33,
+    "small_batch_repeats": 30,
+    "warmup": "2 large-batch / 5 small-batch calls",
+    "includes": "model prediction path; PyTorch models include scaler and tensor conversion",
+    "excludes": "HTTP, JSON serialization, road-feature construction, model loading"
+  },
+  "results": {
+    "XGBoost (deployed)": {
+      "test_auc": 0.74207,
+      "test_ap": 0.36762,
+      "accuracy_source": "held-out June metric recorded in the model card; the deployed artifact is refit on Jan-Jun and is not re-evaluated on June",
+      "large_batch": {
+        "rows": 10000,
+        "repeats": 5,
+        "median_ms": 20.136,
+        "p95_ms": 20.353,
+        "rows_per_second": 496630.4
+      },
+      "small_batch": {
+        "rows": 33,
+        "repeats": 30,
+        "median_ms": 1.009,
+        "p95_ms": 1.094,
+        "rows_per_second": 32702.4
+      },
+      "artifact": "models\\road_risk\\nyc_road_risk_15min.ubj"
+    },
+    "LightGBM": {
+      "test_auc": 0.74119,
+      "test_ap": 0.36703,
+      "accuracy_source": "train-only model evaluated on June 2024",
+      "large_batch": {
+        "rows": 10000,
+        "repeats": 5,
+        "median_ms": 34.764,
+        "p95_ms": 34.884,
+        "rows_per_second": 287649.8
+      },
+      "small_batch": {
+        "rows": 33,
+        "repeats": 30,
+        "median_ms": 0.44,
+        "p95_ms": 0.461,
+        "rows_per_second": 75000.0
+      }
+    },
+    "CatBoost": {
+      "test_auc": 0.73777,
+      "test_ap": 0.36268,
+      "accuracy_source": "train-only model evaluated on June 2024",
+      "large_batch": {
+        "rows": 10000,
+        "repeats": 5,
+        "median_ms": 6.92,
+        "p95_ms": 8.014,
+        "rows_per_second": 1445024.1
+      },
+      "small_batch": {
+        "rows": 33,
+        "repeats": 30,
+        "median_ms": 0.576,
+        "p95_ms": 0.621,
+        "rows_per_second": 57276.8
+      }
+    },
+    "HistGradientBoosting": {
+      "test_auc": 0.73844,
+      "test_ap": 0.3625,
+      "accuracy_source": "train-only model evaluated on June 2024",
+      "large_batch": {
+        "rows": 10000,
+        "repeats": 5,
+        "median_ms": 51.904,
+        "p95_ms": 53.696,
+        "rows_per_second": 192663.0
+      },
+      "small_batch": {
+        "rows": 33,
+        "repeats": 30,
+        "median_ms": 3.377,
+        "p95_ms": 4.404,
+        "rows_per_second": 9772.3
+      }
+    },
+    "RandomForest": {
+      "test_auc": 0.7327,
+      "test_ap": 0.35855,
+      "accuracy_source": "train-only model evaluated on June 2024",
+      "large_batch": {
+        "rows": 10000,
+        "repeats": 5,
+        "median_ms": 56.18,
+        "p95_ms": 56.426,
+        "rows_per_second": 177999.9
+      },
+      "small_batch": {
+        "rows": 33,
+        "repeats": 30,
+        "median_ms": 24.123,
+        "p95_ms": 35.146,
+        "rows_per_second": 1368.0
+      }
+    },
+    "LogisticRegression": {
+      "test_auc": 0.6765,
+      "test_ap": 0.29489,
+      "accuracy_source": "train-only model evaluated on June 2024",
+      "large_batch": {
+        "rows": 10000,
+        "repeats": 5,
+        "median_ms": 1.858,
+        "p95_ms": 2.334,
+        "rows_per_second": 5382131.3
+      },
+      "small_batch": {
+        "rows": 33,
+        "repeats": 30,
+        "median_ms": 0.123,
+        "p95_ms": 0.166,
+        "rows_per_second": 268948.7
+      }
+    },
+    "MLP": {
+      "test_auc": 0.72024,
+      "test_ap": 0.33976,
+      "accuracy_source": "train-only model evaluated on June 2024",
+      "large_batch": {
+        "rows": 10000,
+        "repeats": 5,
+        "median_ms": 3.924,
+        "p95_ms": 3.989,
+        "rows_per_second": 2548484.9
+      },
+      "small_batch": {
+        "rows": 33,
+        "repeats": 30,
+        "median_ms": 0.227,
+        "p95_ms": 0.241,
+        "rows_per_second": 145086.8
+      }
+    },
+    "FTTransformer": {
+      "test_auc": 0.7186,
+      "test_ap": 0.33688,
+      "accuracy_source": "train-only model evaluated on June 2024",
+      "large_batch": {
+        "rows": 10000,
+        "repeats": 5,
+        "median_ms": 364.49,
+        "p95_ms": 368.035,
+        "rows_per_second": 27435.6
+      },
+      "small_batch": {
+        "rows": 33,
+        "repeats": 30,
+        "median_ms": 1.415,
+        "p95_ms": 1.798,
+        "rows_per_second": 23328.1
+      }
+    },
+    "TabM": {
+      "test_auc": 0.72382,
+      "test_ap": 0.34304,
+      "accuracy_source": "train-only model evaluated on June 2024",
+      "large_batch": {
+        "rows": 10000,
+        "repeats": 5,
+        "median_ms": 67.738,
+        "p95_ms": 79.217,
+        "rows_per_second": 147627.8
+      },
+      "small_batch": {
+        "rows": 33,
+        "repeats": 30,
+        "median_ms": 0.468,
+        "p95_ms": 0.546,
+        "rows_per_second": 70475.2
+      }
+    },
+    "TabNet": {
+      "test_auc": 0.71549,
+      "test_ap": 0.33086,
+      "accuracy_source": "train-only model evaluated on June 2024",
+      "large_batch": {
+        "rows": 10000,
+        "repeats": 5,
+        "median_ms": 118.686,
+        "p95_ms": 123.64,
+        "rows_per_second": 84255.7
+      },
+      "small_batch": {
+        "rows": 33,
+        "repeats": 30,
+        "median_ms": 3.283,
+        "p95_ms": 3.518,
+        "rows_per_second": 10053.3
+      }
+    }
+  }
+}

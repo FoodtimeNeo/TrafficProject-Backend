@@ -1,9 +1,9 @@
-"""Built-in TrafficAnalyticsPlugin preserving downstream LSTM & CatBoost contracts.
+"""Built-in TrafficAnalyticsPlugin preserving downstream risk-feature contracts.
 
 Emits:
   - 8-field `enriched` records compatible with SummerProject2026's TrafficFeatureExtractor (LSTM):
     (track_id, frame_id, timestamp_ms, section_id, velocity, acceleration, preceding_id, space_headway)
-  - 15-minute rolling unique track_id cumulative count & weighted avg speed for CatBoost risk model
+  - 15-minute rolling unique track_id cumulative count & weighted avg speed for legacy risk features
   - Real-time per-camera snapshot for SSE / WebSocket consumers
 """
 
@@ -100,7 +100,7 @@ class TrafficAnalyticsPlugin(BasePlugin):
                 }
                 self._latest_enriched[cid] = enriched
 
-                # 15-min rolling tracks for CatBoost cumulative count
+                # 15-min rolling tracks for legacy cumulative count
                 tmap = self._window_tracks.setdefault(cid, {})
                 for o in r.objects:
                     if o.track_id > 0:

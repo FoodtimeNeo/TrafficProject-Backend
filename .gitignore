@@ -27,6 +27,14 @@ train/
 datasets/
 runs/
 
+# Large risk-training source/processed data (download/prepare with
+# training/risk/*.py; the exported model and metadata stay tracked)
+data/risk/raw/
+data/risk/processed/
+
+# Deep comparison models are reproducible training artifacts, not deployed
+models/road_risk/deep/
+
 # Logs & OS
 logs/
 *.log

@@ -50,3 +50,32 @@ python main.py
 # 5. 对接 TrafficProject-Sandbox（30 路 RTSP rtsp://127.0.0.1:8554/cam01..cam30）
 python -c "import uvicorn; from yolobase.config import load_config; from yolobase.api import create_app; uvicorn.run(create_app(load_config('config.sandbox.yaml')), host='0.0.0.0', port=8080)"
 ```
+
+## 道路风险模块（真实数据替代方案）
+
+本仓库把原来两条“不可追溯”的风险链路改成了可运行、可复现的真实数据实现：
+
+1. **实时道路风险评估**：不依赖占位 LSTM 权重，直接由跟踪器的车速、前车 ID、
+   车头间距计算 TTC/DRAC 冲突，15 s 滑窗聚合为冲突风险指数，并用真实 NGSIM
+   US-101 轨迹标定（`yolobase/risk/`）。
+2. **道路事故风险预测**：用 NYC 2024 真实事故、NYC Street Centerline 真实道路属性、
+   Open-Meteo 真实天气训练 15 分钟 case-control XGBoost 模型
+   （`models/road_risk/nyc_road_risk_15min.ubj`）；沙盘道路只做特征迁移的相对风险
+   先验，不声称北京事故概率。
+
+新增接口：
+
+- `GET /api/v1/streams/{stream_id}/risk`、`GET /api/v1/risks`、`GET /api/v1/risks/reference`
+- `POST /api/v1/risk/roads/predict`、`GET /api/v1/risk/roads/model`
+
+详细审计、数据来源、指标与答辩口径见 [docs/RISK_REPLACEMENT.md](docs/RISK_REPLACEMENT.md)；
+训练/复现命令见 [training/risk/README.md](training/risk/README.md)。
+模型对比（CatBoost/XGBoost/LightGBM/MLP/FT-Transformer/TabM/TabNet/TabICL 等）见
+[docs/ROAD_RISK_MODEL_COMPARISON.md](docs/ROAD_RISK_MODEL_COMPARISON.md)。
+深度模型（MLP/FT-Transformer/TabM/TabNet）训练与 CPU 推理速度表见
+[docs/ROAD_RISK_INFERENCE_SPEED.md](docs/ROAD_RISK_INFERENCE_SPEED.md)；最终选定 XGBoost。
+
+### 两份详细实验报告
+
+- 实时方案：[Markdown](docs/EXPERIMENT_REPORT_REALTIME_RISK.md) · [Word](docs/EXPERIMENT_REPORT_REALTIME_RISK.docx)
+- 道路事故风险方案：[Markdown](docs/EXPERIMENT_REPORT_ROAD_RISK.md) · [Word](docs/EXPERIMENT_REPORT_ROAD_RISK.docx)
