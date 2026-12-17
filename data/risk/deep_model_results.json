@@ -1,0 +1,154 @@
+{
+  "task": "next-15-min road crash occurrence; deep tabular models",
+  "features": [
+    "lanes",
+    "posted_speed_mph",
+    "length_m",
+    "lane_km",
+    "oneway",
+    "node_degree_max",
+    "node_degree_mean",
+    "temperature_2m",
+    "relative_humidity_2m",
+    "precipitation",
+    "rain",
+    "snowfall",
+    "wind_speed_10m",
+    "hour_sin",
+    "hour_cos",
+    "dow_sin",
+    "dow_cos",
+    "is_weekend",
+    "rw_1",
+    "rw_10",
+    "rw_13",
+    "rw_2",
+    "rw_3",
+    "rw_4",
+    "rw_9",
+    "rw_other"
+  ],
+  "models": [
+    "FTTransformer",
+    "MLP",
+    "TabM",
+    "TabNet"
+  ],
+  "results": {
+    "MLP": {
+      "fit_seconds": 17.952,
+      "val": {
+        "rows": 46128,
+        "positives": 7688,
+        "auc": 0.72361,
+        "average_precision": 0.34497,
+        "top_10pct_precision": 0.41253,
+        "top_10pct_lift": 2.47518,
+        "base_precision": 0.16667
+      },
+      "test": {
+        "rows": 44832,
+        "positives": 7472,
+        "auc": 0.72024,
+        "average_precision": 0.33976,
+        "top_10pct_precision": 0.39987,
+        "top_10pct_lift": 2.3992,
+        "base_precision": 0.16667
+      },
+      "artifact": "models/road_risk/deep/mlp.pt",
+      "params": {
+        "hidden_sizes": [
+          256,
+          128
+        ],
+        "dropout": 0.1
+      }
+    },
+    "FTTransformer": {
+      "fit_seconds": 913.741,
+      "val": {
+        "rows": 46128,
+        "positives": 7688,
+        "auc": 0.72035,
+        "average_precision": 0.34072,
+        "top_10pct_precision": 0.41166,
+        "top_10pct_lift": 2.46998,
+        "base_precision": 0.16667
+      },
+      "test": {
+        "rows": 44832,
+        "positives": 7472,
+        "auc": 0.7186,
+        "average_precision": 0.33688,
+        "top_10pct_precision": 0.39429,
+        "top_10pct_lift": 2.36574,
+        "base_precision": 0.16667
+      },
+      "artifact": "models/road_risk/deep/ftt.pt",
+      "params": {
+        "d_model": 64,
+        "n_heads": 4,
+        "n_layers": 2,
+        "d_ff": 128,
+        "dropout": 0.1
+      }
+    },
+    "TabM": {
+      "fit_seconds": 335.695,
+      "val": {
+        "rows": 46128,
+        "positives": 7688,
+        "auc": 0.72725,
+        "average_precision": 0.34824,
+        "top_10pct_precision": 0.42033,
+        "top_10pct_lift": 2.522,
+        "base_precision": 0.16667
+      },
+      "test": {
+        "rows": 44832,
+        "positives": 7472,
+        "auc": 0.72382,
+        "average_precision": 0.34304,
+        "top_10pct_precision": 0.40165,
+        "top_10pct_lift": 2.4099,
+        "base_precision": 0.16667
+      },
+      "artifact": "models/road_risk/deep/tabm.pt",
+      "params": {
+        "k": 16,
+        "n_blocks": 2,
+        "d_block": 128,
+        "dropout": 0.1
+      },
+      "best_epoch": 24
+    },
+    "TabNet": {
+      "fit_seconds": 150.531,
+      "val": {
+        "rows": 46128,
+        "positives": 7688,
+        "auc": 0.71565,
+        "average_precision": 0.33409,
+        "top_10pct_precision": 0.40408,
+        "top_10pct_lift": 2.42445,
+        "base_precision": 0.16667
+      },
+      "test": {
+        "rows": 44832,
+        "positives": 7472,
+        "auc": 0.71549,
+        "average_precision": 0.33086,
+        "top_10pct_precision": 0.39987,
+        "top_10pct_lift": 2.3992,
+        "base_precision": 0.16667
+      },
+      "artifact": "models/road_risk/deep/tabnet.zip",
+      "scaler_artifact": "models/road_risk/deep/tabnet_scaler.joblib",
+      "params": {
+        "n_d": 16,
+        "n_a": 16,
+        "n_steps": 3
+      }
+    }
+  }
+}

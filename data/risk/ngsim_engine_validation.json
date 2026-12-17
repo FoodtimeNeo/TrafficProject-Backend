@@ -1,0 +1,11 @@
+{
+  "input": "data\\risk\\raw\\0750_0805_us101_smoothed_11_.zip",
+  "seconds": 300.0,
+  "window_seconds": 15.0,
+  "window_step_seconds": 5.0,
+  "windows_compared": 58,
+  "exact_matches": 58,
+  "max_conflict_count_difference": 0,
+  "all_exact": true,
+  "interpretation": "streaming engine reproduces the offline NGSIM distinct-conflict-pair counts"
+}

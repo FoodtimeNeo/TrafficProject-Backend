@@ -1,0 +1,181 @@
+{
+  "task": "next-15-min crash occurrence on a road segment",
+  "dataset": "NYC 2024 real labels, 1:5 case-control, Jan-Apr train / May val / June test",
+  "features": [
+    "lanes",
+    "posted_speed_mph",
+    "length_m",
+    "lane_km",
+    "oneway",
+    "node_degree_max",
+    "node_degree_mean",
+    "temperature_2m",
+    "relative_humidity_2m",
+    "precipitation",
+    "rain",
+    "snowfall",
+    "wind_speed_10m",
+    "hour_sin",
+    "hour_cos",
+    "dow_sin",
+    "dow_cos",
+    "is_weekend",
+    "rw_1",
+    "rw_10",
+    "rw_13",
+    "rw_2",
+    "rw_3",
+    "rw_4",
+    "rw_9",
+    "rw_other"
+  ],
+  "results": {
+    "XGBoost": {
+      "train_seconds": 4.407,
+      "val_inference_seconds": 0.031,
+      "test_inference_seconds": 0.03,
+      "test_inference_ms_per_1000": 0.669,
+      "best_iteration": 526,
+      "val": {
+        "rows": 46128,
+        "positives": 7688,
+        "auc": 0.74338,
+        "average_precision": 0.37094,
+        "top_10pct_precision": 0.44331,
+        "top_10pct_lift": 2.65987,
+        "base_precision": 0.16667
+      },
+      "test": {
+        "rows": 44832,
+        "positives": 7472,
+        "auc": 0.7414,
+        "average_precision": 0.36485,
+        "top_10pct_precision": 0.43599,
+        "top_10pct_lift": 2.61597,
+        "base_precision": 0.16667
+      }
+    },
+    "LightGBM": {
+      "train_seconds": 1.306,
+      "val_inference_seconds": 0.034,
+      "test_inference_seconds": 0.035,
+      "test_inference_ms_per_1000": 0.781,
+      "best_iteration": 243,
+      "val": {
+        "rows": 46128,
+        "positives": 7688,
+        "auc": 0.74239,
+        "average_precision": 0.36889,
+        "top_10pct_precision": 0.44786,
+        "top_10pct_lift": 2.68719,
+        "base_precision": 0.16667
+      },
+      "test": {
+        "rows": 44832,
+        "positives": 7472,
+        "auc": 0.7399,
+        "average_precision": 0.36393,
+        "top_10pct_precision": 0.43265,
+        "top_10pct_lift": 2.5959,
+        "base_precision": 0.16667
+      }
+    },
+    "CatBoost": {
+      "train_seconds": 17.848,
+      "val_inference_seconds": 0.009,
+      "test_inference_seconds": 0.008,
+      "test_inference_ms_per_1000": 0.181,
+      "best_iteration": 1335,
+      "val": {
+        "rows": 46128,
+        "positives": 7688,
+        "auc": 0.73967,
+        "average_precision": 0.36611,
+        "top_10pct_precision": 0.44505,
+        "top_10pct_lift": 2.67028,
+        "base_precision": 0.16667
+      },
+      "test": {
+        "rows": 44832,
+        "positives": 7472,
+        "auc": 0.73416,
+        "average_precision": 0.35668,
+        "top_10pct_precision": 0.42395,
+        "top_10pct_lift": 2.54371,
+        "base_precision": 0.16667
+      }
+    },
+    "HistGradientBoosting": {
+      "train_seconds": 4.345,
+      "val_inference_seconds": 0.139,
+      "test_inference_seconds": 0.137,
+      "test_inference_ms_per_1000": 3.066,
+      "val": {
+        "rows": 46128,
+        "positives": 7688,
+        "auc": 0.73954,
+        "average_precision": 0.36401,
+        "top_10pct_precision": 0.44266,
+        "top_10pct_lift": 2.65597,
+        "base_precision": 0.16667
+      },
+      "test": {
+        "rows": 44832,
+        "positives": 7472,
+        "auc": 0.73844,
+        "average_precision": 0.3625,
+        "top_10pct_precision": 0.43176,
+        "top_10pct_lift": 2.59054,
+        "base_precision": 0.16667
+      }
+    },
+    "RandomForest": {
+      "train_seconds": 3.461,
+      "val_inference_seconds": 0.095,
+      "test_inference_seconds": 0.094,
+      "test_inference_ms_per_1000": 2.099,
+      "val": {
+        "rows": 46128,
+        "positives": 7688,
+        "auc": 0.73674,
+        "average_precision": 0.36553,
+        "top_10pct_precision": 0.44591,
+        "top_10pct_lift": 2.67548,
+        "base_precision": 0.16667
+      },
+      "test": {
+        "rows": 44832,
+        "positives": 7472,
+        "auc": 0.7327,
+        "average_precision": 0.35855,
+        "top_10pct_precision": 0.43376,
+        "top_10pct_lift": 2.60259,
+        "base_precision": 0.16667
+      }
+    },
+    "LogisticRegression": {
+      "train_seconds": 0.233,
+      "val_inference_seconds": 0.009,
+      "test_inference_seconds": 0.009,
+      "test_inference_ms_per_1000": 0.2,
+      "val": {
+        "rows": 46128,
+        "positives": 7688,
+        "auc": 0.68344,
+        "average_precision": 0.30295,
+        "top_10pct_precision": 0.36852,
+        "top_10pct_lift": 2.21114,
+        "base_precision": 0.16667
+      },
+      "test": {
+        "rows": 44832,
+        "positives": 7472,
+        "auc": 0.6765,
+        "average_precision": 0.29489,
+        "top_10pct_precision": 0.36285,
+        "top_10pct_lift": 2.17707,
+        "base_precision": 0.16667
+      }
+    }
+  }
+}

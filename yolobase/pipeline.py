@@ -45,6 +45,7 @@ from yolobase.ingest.cuda_frames import CudaFrameHub
 from yolobase.native import NATIVE_COMPILER, create_frame_hub, create_stream_engine
 from yolobase.native.parallel import track_batch
 from yolobase.plugins import BasePlugin, StreamFrameResult, TrackedObject, TrafficAnalyticsPlugin
+from yolobase.risk import RiskAssessmentPlugin
 
 logger = logging.getLogger(__name__)
 
@@ -113,9 +114,14 @@ class YoloPipeline:
 
     def __init__(self, config: AppConfig, plugins: Optional[list[BasePlugin]] = None):
         self.config = config
-        self.plugins: list[BasePlugin] = plugins if plugins is not None else [TrafficAnalyticsPlugin()]
+        self.plugins: list[BasePlugin] = (
+            plugins if plugins is not None else [TrafficAnalyticsPlugin(), RiskAssessmentPlugin()]
+        )
         self._traffic_plugin: Optional[TrafficAnalyticsPlugin] = next(
             (p for p in self.plugins if isinstance(p, TrafficAnalyticsPlugin)), None
+        )
+        self._risk_plugin: Optional[RiskAssessmentPlugin] = next(
+            (p for p in self.plugins if isinstance(p, RiskAssessmentPlugin)), None
         )
 
         self._lifecycle_lock = threading.RLock()
@@ -183,6 +189,10 @@ class YoloPipeline:
     @property
     def traffic_plugin(self) -> Optional[TrafficAnalyticsPlugin]:
         return self._traffic_plugin
+
+    @property
+    def risk_plugin(self) -> Optional[RiskAssessmentPlugin]:
+        return self._risk_plugin
 
     @property
     def stream_ids(self) -> list[str]:

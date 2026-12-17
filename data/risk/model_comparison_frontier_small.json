@@ -1,0 +1,146 @@
+{
+  "task": "next-15-min road crash occurrence, small-sample comparison subset",
+  "subset": {
+    "train": 10000,
+    "validation": 2000,
+    "test": 2000,
+    "train_positives": 1613,
+    "test_positives": 345
+  },
+  "features": [
+    "lanes",
+    "posted_speed_mph",
+    "length_m",
+    "lane_km",
+    "oneway",
+    "node_degree_max",
+    "node_degree_mean",
+    "temperature_2m",
+    "relative_humidity_2m",
+    "precipitation",
+    "rain",
+    "snowfall",
+    "wind_speed_10m",
+    "hour_sin",
+    "hour_cos",
+    "dow_sin",
+    "dow_cos",
+    "is_weekend",
+    "rw_1",
+    "rw_10",
+    "rw_13",
+    "rw_2",
+    "rw_3",
+    "rw_4",
+    "rw_9",
+    "rw_other"
+  ],
+  "results": {
+    "TabICLv2": {
+      "train_seconds": 0.792,
+      "test_inference_seconds": 79.979,
+      "n_estimators": 8,
+      "test": {
+        "rows": 2000,
+        "positives": 345,
+        "auc": 0.73043,
+        "average_precision": 0.38236,
+        "top_10pct_precision": 0.425,
+        "top_10pct_lift": 2.46377,
+        "base_precision": 0.1725
+      }
+    },
+    "XGBoost": {
+      "train_seconds": 0.289,
+      "test_inference_seconds": 0.001,
+      "test": {
+        "rows": 2000,
+        "positives": 345,
+        "auc": 0.70746,
+        "average_precision": 0.34878,
+        "top_10pct_precision": 0.4,
+        "top_10pct_lift": 2.31884,
+        "base_precision": 0.1725
+      }
+    },
+    "LightGBM": {
+      "train_seconds": 0.194,
+      "test_inference_seconds": 0.001,
+      "test": {
+        "rows": 2000,
+        "positives": 345,
+        "auc": 0.70318,
+        "average_precision": 0.34899,
+        "top_10pct_precision": 0.395,
+        "top_10pct_lift": 2.28986,
+        "base_precision": 0.1725
+      }
+    },
+    "CatBoost": {
+      "train_seconds": 2.715,
+      "test_inference_seconds": 0.003,
+      "test": {
+        "rows": 2000,
+        "positives": 345,
+        "auc": 0.71914,
+        "average_precision": 0.36035,
+        "top_10pct_precision": 0.4,
+        "top_10pct_lift": 2.31884,
+        "base_precision": 0.1725
+      }
+    },
+    "HistGradientBoosting": {
+      "train_seconds": 1.863,
+      "test_inference_seconds": 0.002,
+      "test": {
+        "rows": 2000,
+        "positives": 345,
+        "auc": 0.70687,
+        "average_precision": 0.35036,
+        "top_10pct_precision": 0.38,
+        "top_10pct_lift": 2.2029,
+        "base_precision": 0.1725
+      }
+    },
+    "RandomForest": {
+      "train_seconds": 0.438,
+      "test_inference_seconds": 0.053,
+      "test": {
+        "rows": 2000,
+        "positives": 345,
+        "auc": 0.70557,
+        "average_precision": 0.35449,
+        "top_10pct_precision": 0.405,
+        "top_10pct_lift": 2.34783,
+        "base_precision": 0.1725
+      }
+    },
+    "LogisticRegression": {
+      "train_seconds": 0.031,
+      "test_inference_seconds": 0.001,
+      "test": {
+        "rows": 2000,
+        "positives": 345,
+        "auc": 0.69688,
+        "average_precision": 0.3287,
+        "top_10pct_precision": 0.39,
+        "top_10pct_lift": 2.26087,
+        "base_precision": 0.1725
+      }
+    },
+    "TabM": {
+      "train_seconds": 17.842,
+      "test_inference_seconds": 0.008,
+      "test": {
+        "rows": 2000,
+        "positives": 345,
+        "auc": 0.71111,
+        "average_precision": 0.35396,
+        "top_10pct_precision": 0.39,
+        "top_10pct_lift": 2.26087,
+        "base_precision": 0.1725
+      }
+    }
+  },
+  "note": "TabICLv2 ran with CPU-only in-context inference on a reduced context; the full 164k-row context is not practical on this CPU-only environment. All models are evaluated on the same chronologically split subset."
+}

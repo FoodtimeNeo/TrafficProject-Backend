@@ -12,7 +12,7 @@ from typing import Any, Optional
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from yolobase.config import BASE_DIR, AppConfig, load_config
 from yolobase.pipeline import YoloPipeline
@@ -20,12 +20,45 @@ from yolobase.pipeline import YoloPipeline
 logger = logging.getLogger(__name__)
 
 _pipeline: Optional[YoloPipeline] = None
+_road_risk_model: Any = None
 
 
 def get_pipeline() -> YoloPipeline:
     if _pipeline is None:
         raise RuntimeError("Pipeline not initialized")
     return _pipeline
+
+
+def get_road_risk_model() -> Any:
+    global _road_risk_model
+    if _road_risk_model is None:
+        from yolobase.risk.road import RoadRiskModel
+
+        _road_risk_model = RoadRiskModel()
+    return _road_risk_model
+
+
+class RoadSegmentInput(BaseModel):
+    segment_id: str
+    name: str = ""
+    road_type: str = "unknown"
+    lane_count: int = Field(default=2, ge=1, le=20)
+    speed_limit: float = Field(default=40.0, ge=0, le=200)
+    length_m: float = Field(default=200.0, gt=0)
+    oneway: Optional[bool] = None
+    bidirectional: Optional[bool] = None
+    node_degree_max: Optional[float] = None
+    node_degree_mean: Optional[float] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    rw_type: Optional[str] = None
+
+
+class RoadRiskRequest(BaseModel):
+    segments: list[RoadSegmentInput]
+    timestamp: Optional[str] = None
+    weather: Optional[dict[str, float]] = None
+    fetch_weather: bool = False
 
 
 class ReconfigureRequest(BaseModel):
@@ -123,7 +156,7 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
 
     @app.get("/api/v1/streams/{stream_id}/lstm_features")
     async def get_lstm_features(stream_id: str):
-        """Returns 8-field enriched detection records compatible with downstream LSTM models."""
+        """Return 8-field enriched records kept for downstream contract compatibility."""
         p = get_pipeline()
         if p.traffic_plugin is None:
             return {"stream_id": stream_id, "enriched": []}
@@ -131,6 +164,87 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
             "stream_id": stream_id,
             "enriched": p.traffic_plugin.get_enriched_for_lstm(stream_id),
         }
+
+    @app.get("/api/v1/streams/{stream_id}/risk")
+    async def get_stream_risk(stream_id: str):
+        """Real-time surrogate-safety risk index for one stream.
+
+        The value is derived from physical TTC/DRAC conflict episodes and a
+        NGSIM-calibrated saturation scale.  It is deliberately not a learned
+        crash probability and never depends on placeholder LSTM weights.
+        """
+        p = get_pipeline()
+        if p.risk_plugin is None:
+            raise HTTPException(status_code=503, detail="Risk assessment plugin is not enabled")
+        risk = p.risk_plugin.get_stream_risk(stream_id)
+        if risk is None:
+            raise HTTPException(status_code=404, detail=f"No risk data yet for stream {stream_id}")
+        return risk
+
+    @app.get("/api/v1/risks")
+    async def get_all_risks():
+        """Return the latest risk index for every observed stream and calibration metadata."""
+        p = get_pipeline()
+        if p.risk_plugin is None:
+            return {"streams": {}, "reference": None}
+        return p.risk_plugin.get_snapshot()
+
+    @app.get("/api/v1/risks/reference")
+    async def get_risk_reference():
+        """Return thresholds, calibration provenance, and risk-level bounds."""
+        p = get_pipeline()
+        if p.risk_plugin is None:
+            raise HTTPException(status_code=503, detail="Risk assessment plugin is not enabled")
+        return p.risk_plugin.get_reference()
+
+    @app.get("/api/v1/risk/roads/model")
+    async def get_road_risk_model_info():
+        """Return the real-data road crash-risk model card and feature schema."""
+        try:
+            return get_road_risk_model().describe()
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.post("/api/v1/risk/roads/predict")
+    async def predict_road_risk(request: RoadRiskRequest):
+        """Predict relative next-15-minute crash risk for a road network.
+
+        The score is trained on real NYC crash/road/weather open data and
+        returned as a within-network percentile.  It is a relative risk index,
+        not a Beijing-calibrated crash probability.
+        """
+        try:
+            model = get_road_risk_model()
+            weather = dict(request.weather) if request.weather else None
+            if request.fetch_weather and weather is None:
+                located = next(
+                    (
+                        item
+                        for item in request.segments
+                        if item.latitude is not None and item.longitude is not None
+                    ),
+                    None,
+                )
+                if located is not None:
+                    from yolobase.risk.road import fetch_current_weather
+
+                    weather = await asyncio.to_thread(
+                        fetch_current_weather,
+                        float(located.latitude),
+                        float(located.longitude),
+                    )
+            return await asyncio.to_thread(
+                model.predict,
+                [item.model_dump() for item in request.segments],
+                request.timestamp,
+                weather,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/v1/streams/{stream_id}/frame.jpg")
     async def get_frame_jpeg(
@@ -202,6 +316,11 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
                     "streams": p.get_streams_summary(),
                     "history": p.get_fps_history(),
                     "boxes": boxes_map,
+                    "risks": (
+                        {cid: p.risk_plugin.get_stream_risk(cid) for cid in active_ids}
+                        if p.risk_plugin is not None
+                        else {}
+                    ),
                 }
                 await ws.send_text(json.dumps(payload))
                 await asyncio.sleep(0.1)  # 10Hz telemetry + box overlay push

@@ -1,0 +1,292 @@
+{
+  "model": "XGBoost binary classifier",
+  "task": "whether a reportable crash occurs on the road in the next 15-minute bin",
+  "target_definition": "crash_bin = floor(crash_ts, 15min); feature timestamp = crash_bin - 15min; all crashes snapped to the nearest NYC Street Centerline segment within 50 m",
+  "feature_timestamp_policy": "predict target bin from the immediately preceding 15-minute bin",
+  "sampling": "case-control: all positive road-bins + 5 negative road-bins per positive",
+  "data": {
+    "centerline": "NYC OpenData Centerline (CSCL), resource inkn-q76z",
+    "crashes": "NYC OpenData Motor Vehicle Collisions h9gi-nx95, 2024-01-01..2024-06-30",
+    "weather": "Open-Meteo historical hourly weather, New York, Jan-Jun 2024",
+    "roads": 110514,
+    "train": "feature months Jan-Apr 2024",
+    "validation": "feature month May 2024",
+    "test": "feature month June 2024"
+  },
+  "features": [
+    "lanes",
+    "posted_speed_mph",
+    "length_m",
+    "lane_km",
+    "oneway",
+    "node_degree_max",
+    "node_degree_mean",
+    "temperature_2m",
+    "relative_humidity_2m",
+    "precipitation",
+    "rain",
+    "snowfall",
+    "wind_speed_10m",
+    "hour_sin",
+    "hour_cos",
+    "dow_sin",
+    "dow_cos",
+    "is_weekend",
+    "rw_1",
+    "rw_10",
+    "rw_13",
+    "rw_2",
+    "rw_3",
+    "rw_4",
+    "rw_9",
+    "rw_other"
+  ],
+  "rw_categories": [
+    "1",
+    "10",
+    "13",
+    "2",
+    "3",
+    "4",
+    "9"
+  ],
+  "metric_note": "AUC/AP/precision are measured on the 1:5 case-control test sample; they are not calibrated crash probabilities for the full road population. The exported risk index is a relative ranking; calibrated probability requires the sampling-rate adjustment stored as case_control_rate.",
+  "metrics": {
+    "feature_set": "transferable",
+    "features": [
+      "lanes",
+      "posted_speed_mph",
+      "length_m",
+      "lane_km",
+      "oneway",
+      "node_degree_max",
+      "node_degree_mean",
+      "temperature_2m",
+      "relative_humidity_2m",
+      "precipitation",
+      "rain",
+      "snowfall",
+      "wind_speed_10m",
+      "hour_sin",
+      "hour_cos",
+      "dow_sin",
+      "dow_cos",
+      "is_weekend",
+      "rw_1",
+      "rw_10",
+      "rw_13",
+      "rw_2",
+      "rw_3",
+      "rw_4",
+      "rw_9",
+      "rw_other"
+    ],
+    "xgboost": {
+      "val": {
+        "split": "xgboost_val",
+        "rows": 46128,
+        "positives": 7688,
+        "auc": 0.74575,
+        "average_precision": 0.37409,
+        "top_10pct_precision": 0.45524,
+        "top_10pct_lift": 2.73141,
+        "base_precision": 0.16667
+      },
+      "test": {
+        "split": "xgboost_test",
+        "rows": 44832,
+        "positives": 7472,
+        "auc": 0.74207,
+        "average_precision": 0.36762,
+        "top_10pct_precision": 0.43889,
+        "top_10pct_lift": 2.63336,
+        "base_precision": 0.16667
+      }
+    },
+    "logistic": {
+      "val": {
+        "split": "logistic_val",
+        "rows": 46128,
+        "positives": 7688,
+        "auc": 0.68344,
+        "average_precision": 0.30295,
+        "top_10pct_precision": 0.36852,
+        "top_10pct_lift": 2.21114,
+        "base_precision": 0.16667
+      },
+      "test": {
+        "split": "logistic_test",
+        "rows": 44832,
+        "positives": 7472,
+        "auc": 0.6765,
+        "average_precision": 0.29489,
+        "top_10pct_precision": 0.36285,
+        "top_10pct_lift": 2.17707,
+        "base_precision": 0.16667
+      }
+    },
+    "feature_importance": [
+      {
+        "feature": "rw_10",
+        "importance": 0.19324514269828796
+      },
+      {
+        "feature": "lanes",
+        "importance": 0.11490925401449203
+      },
+      {
+        "feature": "rw_1",
+        "importance": 0.09786934405565262
+      },
+      {
+        "feature": "rw_9",
+        "importance": 0.05822616443037987
+      },
+      {
+        "feature": "rw_2",
+        "importance": 0.04889582842588425
+      },
+      {
+        "feature": "is_weekend",
+        "importance": 0.04057501256465912
+      },
+      {
+        "feature": "node_degree_mean",
+        "importance": 0.03675166144967079
+      },
+      {
+        "feature": "lane_km",
+        "importance": 0.03335157409310341
+      },
+      {
+        "feature": "node_degree_max",
+        "importance": 0.03197262063622475
+      },
+      {
+        "feature": "oneway",
+        "importance": 0.03131278231739998
+      },
+      {
+        "feature": "posted_speed_mph",
+        "importance": 0.03041255846619606
+      },
+      {
+        "feature": "hour_cos",
+        "importance": 0.030165882781147957
+      },
+      {
+        "feature": "hour_sin",
+        "importance": 0.028790084645152092
+      },
+      {
+        "feature": "length_m",
+        "importance": 0.025372741743922234
+      },
+      {
+        "feature": "rw_3",
+        "importance": 0.02526289038360119
+      },
+      {
+        "feature": "dow_sin",
+        "importance": 0.024100899696350098
+      },
+      {
+        "feature": "rain",
+        "importance": 0.0186891108751297
+      },
+      {
+        "feature": "snowfall",
+        "importance": 0.018377169966697693
+      },
+      {
+        "feature": "rw_4",
+        "importance": 0.016990646719932556
+      },
+      {
+        "feature": "dow_cos",
+        "importance": 0.01638631895184517
+      },
+      {
+        "feature": "precipitation",
+        "importance": 0.016105759888887405
+      },
+      {
+        "feature": "wind_speed_10m",
+        "importance": 0.015644170343875885
+      },
+      {
+        "feature": "temperature_2m",
+        "importance": 0.01564210094511509
+      },
+      {
+        "feature": "relative_humidity_2m",
+        "importance": 0.015490412712097168
+      },
+      {
+        "feature": "rw_13",
+        "importance": 0.01545984297990799
+      },
+      {
+        "feature": "rw_other",
+        "importance": 0.0
+      }
+    ],
+    "best_iteration": 603,
+    "case_control_rate": 0.00011029665954202195
+  },
+  "xgboost_params": {
+    "n_estimators": 604,
+    "learning_rate": 0.03,
+    "max_depth": 8,
+    "min_child_weight": 1.0,
+    "subsample": 0.9,
+    "colsample_bytree": 0.9,
+    "tree_method": "hist",
+    "eval_metric": "auc",
+    "n_jobs": -1,
+    "random_state": 42,
+    "verbosity": 0
+  },
+  "deployment": {
+    "model_path": "models/road_risk/nyc_road_risk_15min.ubj",
+    "features": [
+      "lanes",
+      "posted_speed_mph",
+      "length_m",
+      "lane_km",
+      "oneway",
+      "node_degree_max",
+      "node_degree_mean",
+      "temperature_2m",
+      "relative_humidity_2m",
+      "precipitation",
+      "rain",
+      "snowfall",
+      "wind_speed_10m",
+      "hour_sin",
+      "hour_cos",
+      "dow_sin",
+      "dow_cos",
+      "is_weekend",
+      "rw_1",
+      "rw_10",
+      "rw_13",
+      "rw_2",
+      "rw_3",
+      "rw_4",
+      "rw_9",
+      "rw_other"
+    ],
+    "rw_categories": [
+      "1",
+      "10",
+      "13",
+      "2",
+      "3",
+      "4",
+      "9"
+    ],
+    "case_control_rate": 0.00011029665954202195,
+    "risk_index_definition": "empirical percentile of model score among the candidate road network at a given forecast time"
+  }
+}

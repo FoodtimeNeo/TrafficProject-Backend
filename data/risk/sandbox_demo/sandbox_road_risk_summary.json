@@ -1,0 +1,171 @@
+{
+  "network": "E:\\study\\TrafficProject-Sandbox\\data\\road_network.json",
+  "timestamp": "2026-12-15T08:30:00",
+  "model": "nyc_road_risk_15min",
+  "model_card": {
+    "model_task": "whether a reportable crash occurs on the road in the next 15-minute bin",
+    "training_data": {
+      "centerline": "NYC OpenData Centerline (CSCL), resource inkn-q76z",
+      "crashes": "NYC OpenData Motor Vehicle Collisions h9gi-nx95, 2024-01-01..2024-06-30",
+      "weather": "Open-Meteo historical hourly weather, New York, Jan-Jun 2024",
+      "roads": 110514,
+      "train": "feature months Jan-Apr 2024",
+      "validation": "feature month May 2024",
+      "test": "feature month June 2024"
+    },
+    "language": "case-control model scores are not crash probabilities; risk_score is a within-network relative percentile",
+    "timestamp": "2026-12-15T08:30:00",
+    "weather": {
+      "temperature_2m": 20.0,
+      "relative_humidity_2m": 60.0,
+      "precipitation": 0.0,
+      "rain": 0.0,
+      "snowfall": 0.0,
+      "wind_speed_10m": 8.0
+    }
+  },
+  "risk_index_definition": "percentile (0..1) of the model's crash odds among the supplied road segments; higher means relatively riskier, not a probability",
+  "top_roads": [
+    {
+      "segment_id": "R_URB_MID",
+      "name": "城市中轴主干道 (I2↔I1)",
+      "risk_score": 0.9848,
+      "risk_level": "danger",
+      "model_sample_score": 0.461277,
+      "prior_adjusted_probability_15min": 9.443173216404345e-05,
+      "horizon_minutes": 15,
+      "forecast_time": "2026-12-15T08:30:00",
+      "reason": [
+        "relative risk rank 98% in this road network"
+      ]
+    },
+    {
+      "segment_id": "R_I2_T1",
+      "name": "科技园东向主干道 (I2↔T1)",
+      "risk_score": 0.9394,
+      "risk_level": "danger",
+      "model_sample_score": 0.344111,
+      "prior_adjusted_probability_15min": 5.7863589535950234e-05,
+      "horizon_minutes": 15,
+      "forecast_time": "2026-12-15T08:30:00",
+      "reason": [
+        "relative risk rank 94% in this road network"
+      ]
+    },
+    {
+      "segment_id": "R_I1_T2",
+      "name": "商业区东向主干道 (I1↔T2)",
+      "risk_score": 0.9394,
+      "risk_level": "danger",
+      "model_sample_score": 0.344111,
+      "prior_adjusted_probability_15min": 5.7863589535950234e-05,
+      "horizon_minutes": 15,
+      "forecast_time": "2026-12-15T08:30:00",
+      "reason": [
+        "relative risk rank 94% in this road network"
+      ]
+    },
+    {
+      "segment_id": "R_T1_T2",
+      "name": "中央联络线中段 (T1↔T2)",
+      "risk_score": 0.8939,
+      "risk_level": "risk",
+      "model_sample_score": 0.301843,
+      "prior_adjusted_probability_15min": 4.768377379944627e-05,
+      "horizon_minutes": 15,
+      "forecast_time": "2026-12-15T08:30:00",
+      "reason": [
+        "relative risk rank 89% in this road network"
+      ]
+    },
+    {
+      "segment_id": "R_S_T1",
+      "name": "中央联络线南段 (南主线↔T1)",
+      "risk_score": 0.8636,
+      "risk_level": "risk",
+      "model_sample_score": 0.298321,
+      "prior_adjusted_probability_15min": 4.689072944454468e-05,
+      "horizon_minutes": 15,
+      "forecast_time": "2026-12-15T08:30:00",
+      "reason": [
+        "relative risk rank 86% in this road network"
+      ]
+    },
+    {
+      "segment_id": "R_IC_TO_I2",
+      "name": "西南立交转科技园干道",
+      "risk_score": 0.8333,
+      "risk_level": "risk",
+      "model_sample_score": 0.289953,
+      "prior_adjusted_probability_15min": 4.503848102101239e-05,
+      "horizon_minutes": 15,
+      "forecast_time": "2026-12-15T08:30:00",
+      "reason": [
+        "relative risk rank 83% in this road network"
+      ]
+    },
+    {
+      "segment_id": "R_P5_I2",
+      "name": "西南城区入城大道",
+      "risk_score": 0.7879,
+      "risk_level": "risk",
+      "model_sample_score": 0.28095,
+      "prior_adjusted_probability_15min": 4.309358745411426e-05,
+      "horizon_minutes": 15,
+      "forecast_time": "2026-12-15T08:30:00",
+      "reason": [
+        "relative risk rank 79% in this road network"
+      ]
+    },
+    {
+      "segment_id": "R_P7_I1",
+      "name": "西北城区商业大道",
+      "risk_score": 0.7879,
+      "risk_level": "risk",
+      "model_sample_score": 0.28095,
+      "prior_adjusted_probability_15min": 4.309358745411426e-05,
+      "horizon_minutes": 15,
+      "forecast_time": "2026-12-15T08:30:00",
+      "reason": [
+        "relative risk rank 79% in this road network"
+      ]
+    },
+    {
+      "segment_id": "R_I1_NW",
+      "name": "商业区接北快速联络道",
+      "risk_score": 0.7424,
+      "risk_level": "busy",
+      "model_sample_score": 0.27526,
+      "prior_adjusted_probability_15min": 4.188951847834068e-05,
+      "horizon_minutes": 15,
+      "forecast_time": "2026-12-15T08:30:00",
+      "reason": [
+        "relative risk rank 74% in this road network"
+      ]
+    },
+    {
+      "segment_id": "R_S_BRIDGE",
+      "name": "南跨河低桥与卡口西段",
+      "risk_score": 0.7121,
+      "risk_level": "busy",
+      "model_sample_score": 0.26108,
+      "prior_adjusted_probability_15min": 3.896915058510185e-05,
+      "horizon_minutes": 15,
+      "forecast_time": "2026-12-15T08:30:00",
+      "reason": [
+        "bridge road geometry",
+        "relative risk rank 71% in this road network"
+      ]
+    }
+  ],
+  "risk_level_counts": {
+    "normal": 16,
+    "busy": 9,
+    "risk": 5,
+    "danger": 3
+  },
+  "outputs": {
+    "csv": "data\\risk\\sandbox_demo\\sandbox_road_risk.csv",
+    "html": "data\\risk\\sandbox_demo\\sandbox_road_risk.html"
+  }
+}
