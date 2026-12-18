@@ -1,0 +1,117 @@
+/* Fonts & design tokens — ported from buildingEnergy (dashboard-theme.ts + globals.css) */
+@font-face {
+  font-family: 'AlimamaShuHeiTi';
+  src: url('/assets/fonts/AlimamaShuHeiTi.ttf') format('truetype');
+  font-display: swap;
+}
+@font-face {
+  font-family: 'DOUYUFont';
+  src: url('/assets/fonts/DOUYUFont.ttf') format('truetype');
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Rajdhani';
+  src: url('/assets/fonts/rajdhani.ttf') format('truetype');
+  font-weight: 400 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'DINPro';
+  src: url('/assets/fonts/DINPro-Bold.otf') format('opentype');
+  font-weight: 700;
+  font-display: swap;
+}
+
+:root {
+  --font-cn: 'AlimamaShuHeiTi', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-title: 'DOUYUFont', 'AlimamaShuHeiTi', 'PingFang SC', sans-serif;
+  --font-num: 'Rajdhani', 'DINPro', 'AlimamaShuHeiTi', sans-serif;
+  --font-num-heavy: 'DINPro', 'Rajdhani', 'AlimamaShuHeiTi', sans-serif;
+  --font-body: 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+
+  --bg-deep: #020817;
+  --bg-mid: #061829;
+  --bg-panel: #0a2540;
+
+  --cyan: #00d4ff;
+  --cyan-bright: #7af7ff;
+  --cyan-neon: #00f5ff;
+  --blue: #3a8fff;
+  --amber: #ffb800;
+  --emerald: #22d3a0;
+  --rose: #ff4d8d;
+  --violet: #7c5cff;
+
+  --text: #e8f4ff;
+  --text-2: #8da8c5;
+  --text-3: #5a7595;
+
+  --line: rgba(0, 212, 255, 0.2);
+  --line-soft: rgba(0, 212, 255, 0.08);
+
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-deep);
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 0;
+}
+
+.font-cn { font-family: var(--font-cn); }
+.font-num { font-family: var(--font-num); }
+.font-num-heavy { font-family: var(--font-num-heavy); }
+
+.tone-cyan { color: var(--cyan); }
+.tone-bright { color: var(--cyan-bright); }
+.tone-amber { color: var(--amber); }
+.tone-emerald { color: var(--emerald); }
+.tone-rose { color: var(--rose); }
+.tone-violet { color: var(--violet); }
+.muted { color: var(--text-2); }
+.dim { color: var(--text-3); }
+
+/* Scrollbars: thin cyan→emerald pill (ref .operations-chat-feed) */
+.hud-scroll {
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 212, 255, 0.55) rgba(0, 212, 255, 0.05);
+}
+.hud-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+.hud-scroll::-webkit-scrollbar-track { background: rgba(0, 212, 255, 0.05); }
+.hud-scroll::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(0, 212, 255, 0.7), rgba(34, 211, 160, 0.55));
+  box-shadow: 0 0 8px rgba(0, 212, 255, 0.4);
+}
+.no-scrollbar { scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }

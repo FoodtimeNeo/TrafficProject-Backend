@@ -1,0 +1,105 @@
+/* Keyframes ported from buildingEnergy globals.css (3036+) plus traffic-specific motion */
+@keyframes edge-bleed { 0%, 100% { opacity: 0.3; } 50% { opacity: 0.8; } }
+@keyframes aurora-drift { 0%, 100% { opacity: 0.5; transform: scaleX(0.8); } 50% { opacity: 1; transform: scaleX(1); } }
+@keyframes status-dot-breathe {
+  0%, 100% { box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 10%, transparent), 0 0 14px currentColor; }
+  50% { box-shadow: 0 0 0 7px color-mix(in srgb, currentColor 5%, transparent), 0 0 22px currentColor; }
+}
+@keyframes operations-title-pulse {
+  0%, 100% { opacity: 0.62; filter: drop-shadow(0 0 5px rgba(0, 212, 255, 0.44)); }
+  50% { opacity: 1; filter: drop-shadow(0 0 13px rgba(0, 212, 255, 0.92)); }
+}
+@keyframes operations-alert-in {
+  0% { opacity: 0; transform: translateY(-14px); box-shadow: 0 0 0 rgba(255, 77, 141, 0); }
+  20% { opacity: 1; transform: translateY(0); box-shadow: 0 0 28px rgba(255, 77, 141, 0.42), inset 0 0 24px rgba(255, 77, 141, 0.15); }
+  100% { box-shadow: 0 0 0 rgba(255, 77, 141, 0); }
+}
+@keyframes high-priority-pulse {
+  0%, 100% { box-shadow: inset 3px 0 0 rgba(255, 77, 141, 0.7), 0 0 10px rgba(255, 77, 141, 0.08); }
+  50% { box-shadow: inset 3px 0 0 #ff4d8d, 0 0 18px rgba(255, 77, 141, 0.32); }
+}
+@keyframes cockpit-flow-band { from { background-position: -60% 0, 0 0; } to { background-position: 160% 0, 0 0; } }
+@keyframes cockpit-particle-rise { from { background-position: -60% 0, 0 0; } to { background-position: 160% 0, 0 -180px; } }
+@keyframes data-rain-fall { from { transform: translateY(-18%); } to { transform: translateY(18%); } }
+@keyframes kpi-border-sweep {
+  0% { filter: drop-shadow(0 0 5px rgba(0, 212, 255, 0.18)); }
+  50% { filter: drop-shadow(0 0 12px rgba(0, 212, 255, 0.62)); }
+  100% { filter: drop-shadow(0 0 5px rgba(0, 212, 255, 0.18)); }
+}
+@keyframes health-orbit-spin { to { transform: rotate(360deg); } }
+@keyframes bar-flow-light { from { transform: translateX(-110%); } to { transform: translateX(110%); } }
+@keyframes status-bell-wiggle {
+  0%, 100% { transform: rotate(0deg); } 25% { transform: rotate(-9deg); } 55% { transform: rotate(7deg); } 75% { transform: rotate(-4deg); }
+}
+@keyframes status-gear-spin { to { transform: rotate(360deg); } }
+@keyframes number-flash-cyan {
+  0% { text-shadow: 0 0 0 rgba(0, 212, 255, 0); }
+  35% { color: #7af7ff; text-shadow: 0 0 16px rgba(0, 212, 255, 0.95); }
+  100% { text-shadow: 0 0 0 rgba(0, 212, 255, 0); }
+}
+@keyframes number-flash-amber {
+  0% { text-shadow: 0 0 0 rgba(255, 184, 0, 0); }
+  35% { color: #ffb800; text-shadow: 0 0 16px rgba(255, 184, 0, 0.9); }
+  100% { text-shadow: 0 0 0 rgba(255, 184, 0, 0); }
+}
+@keyframes live-delta-pop {
+  0% { opacity: 0; transform: translateY(4px) scale(0.82); }
+  18% { opacity: 1; transform: translateY(0) scale(1); }
+  100% { opacity: 0; transform: translateY(-10px) scale(0.94); }
+}
+@keyframes chart-top-glow-breathe { 0%, 100% { opacity: 0.5; transform: scale(0.88); } 50% { opacity: 1; transform: scale(1.22); } }
+@keyframes heatmap-scanline { from { transform: translateY(-100%); } to { transform: translateY(100vh); } }
+@keyframes composition-scan-spin { to { transform: rotate(360deg); } }
+@keyframes detail-row-cyan-pulse { 0% { background-color: rgba(0, 212, 255, 0.3); } 100% { background-color: transparent; } }
+@keyframes sync-radar-spin { to { transform: rotate(360deg); } }
+@keyframes dashboard-toast-life {
+  0% { opacity: 0; transform: translateX(18px); }
+  10%, 82% { opacity: 1; transform: translateX(0); }
+  100% { opacity: 0; transform: translateX(10px); }
+}
+@keyframes risk-flow { from { background-position: 0 0; } to { background-position: 200% 0; } }
+@keyframes detail-row-slide-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes glitch-flash { 0% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes photon-burst {
+  0% { transform: translate(-50%, -50%) scale(0); opacity: 1; }
+  100% { transform: translate(-50%, -50%) scale(30); opacity: 0; }
+}
+@keyframes kpi-breathe {
+  0%, 100% { text-shadow: 0 0 4px rgba(0, 245, 255, 0.2), 0 0 12px rgba(0, 245, 255, 0.05); }
+  50% { text-shadow: 0 0 8px rgba(0, 245, 255, 0.45), 0 0 20px rgba(0, 245, 255, 0.12); }
+}
+@keyframes char-decode {
+  0% { opacity: 0; filter: blur(3px); transform: translateY(4px); }
+  40% { opacity: 0.6; filter: blur(1px); }
+  100% { opacity: 1; filter: blur(0); transform: translateY(0); }
+}
+@keyframes composition-core-pulse {
+  0%, 100% { filter: drop-shadow(0 0 8px rgba(0, 212, 255, 0.2)); opacity: 0.82; transform: scale(1); }
+  50% { filter: drop-shadow(0 0 18px rgba(122, 247, 255, 0.55)); opacity: 1; transform: scale(1.045); }
+}
+
+/* Traffic-specific */
+@keyframes road-flow { to { stroke-dashoffset: -48; } }
+@keyframes radar-ping {
+  0% { transform: scale(0.3); opacity: 0.95; }
+  100% { transform: scale(2.6); opacity: 0; }
+}
+@keyframes page-enter {
+  from { opacity: 0; transform: translateY(10px) scale(0.995); filter: blur(2px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+@keyframes modal-in {
+  from { opacity: 0; transform: translateY(12px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes blink-soft { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
