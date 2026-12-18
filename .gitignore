@@ -8,9 +8,11 @@ venv/
 *.egg-info/
 dist/
 build/
+frontend-app/node_modules/
 
 # C++ / CMake build artifacts & compiled extensions
 native/build/
+native/build-*/
 yolobase/native/*.pyd
 yolobase/native/*.so
 yolobase/native/*.dll
