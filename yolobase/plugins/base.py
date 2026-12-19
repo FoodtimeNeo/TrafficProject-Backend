@@ -28,6 +28,8 @@ class TrackedObject:
     preceding_id: int = -1
     space_headway_m: float = 0.0
     cuboid_2d: list[list[float]] | None = None  # optional 8-pt fitted 3D perspective wireframe [b0..b3, t0..t3]
+    world_x: float | None = None                # pure-vision BEV-projected ground X (meters)
+    world_z: float | None = None                # pure-vision BEV-projected ground Z (meters, y_bp = -world_z)
 
 
 @dataclass(slots=True)

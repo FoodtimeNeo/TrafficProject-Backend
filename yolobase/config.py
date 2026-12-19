@@ -69,8 +69,10 @@ class AnalyticsConfig(BaseModel):
     static_timeout_seconds: float = 2.0
     zone_margin: float = 0.15
     anchor_y_ratio: float = 0.98
-    # Optional path to JSON/YAML camera calibration file (or Sandbox road_network.json)
+    # Optional path to pre-saved static camera calibration file (JSON/YAML)
     calibration_file: str = ""
+    # Optional path to pre-saved static GIS road network & camera layout JSON served via GET /api/v1/road-network
+    road_network_file: str = ""
 
 
 class StreamSpec(BaseModel):

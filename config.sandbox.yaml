@@ -72,6 +72,7 @@ analytics:
   zone_margin: 0.15
   anchor_y_ratio: 0.98
   calibration_file: "configs/sandbox_calibration.json"
+  road_network_file: "configs/road_network.json"
 
 ingest:
   decoder: "opencv"

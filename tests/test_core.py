@@ -1039,6 +1039,293 @@ def test_hybrid_cv_cross_class_dedup_and_3d_size_car_truck_guard():
     assert int(out_sorted[2][5]) == 3  # real 3.5m truck_box stays Truck!
 
 
+def test_python_fallback_predict_only_preserves_and_expires_tracks():
+    """Verify PyStreamEngine keeps and advances active tracks on skipped frames (no flicker)."""
+    engine, is_native = create_stream_engine(use_native=False, max_streams=1, frame_w=640, frame_h=360)
+    assert not is_native
+
+    ts = 10.0
+    x, y = 100.0, 140.0
+    tid_ref = None
+    for step in range(8):
+        ts += 1.0 / 15.0
+        x += 6.0
+        y += 2.0
+        slots = np.array([0], dtype=np.int32)
+        timestamps = np.array([ts], dtype=np.float64)
+        if step >= 2 and (step % 2 == 1):
+            offsets = np.array([0, 0], dtype=np.int32)
+            dets = np.empty((0, 6), dtype=np.float32)
+            flags = np.array([1], dtype=np.uint8)
+        else:
+            offsets = np.array([0, 1], dtype=np.int32)
+            dets = np.array([[x, y, x + 50.0, y + 30.0, 0.88, 1.0]], dtype=np.float32)
+            flags = np.array([0], dtype=np.uint8)
+
+        _, items_f32, items_i32, summaries = engine.process_batch_with_flags(slots, timestamps, offsets, dets, flags)
+        assert len(items_i32) == 1, f"Track vanished on step {step}"
+        assert int(summaries[0, 0]) == 1
+        if tid_ref is None:
+            tid_ref = int(items_i32[0, 0])
+        else:
+            assert int(items_i32[0, 0]) == tid_ref
+            assert abs(float(items_f32[0, 0]) - x) < 15.0
+
+    # After gap exceeds 1.0s without a real detection, predict_only stops emitting stale tracks.
+    _, _, items_i32, _ = engine.process_batch_with_flags(
+        np.array([0], dtype=np.int32),
+        np.array([ts + 1.5], dtype=np.float64),
+        np.array([0, 0], dtype=np.int32),
+        np.empty((0, 6), dtype=np.float32),
+        np.array([1], dtype=np.uint8),
+    )
+    assert len(items_i32) == 0
+
+
+def test_resolve_hybrid_class_ids_matches_taxonomy():
+    from yolobase.config import HybridCVConfig
+    from yolobase.pipeline import _resolve_hybrid_class_ids
+
+    hcfg = HybridCVConfig(enabled=True, enable_3d_size_prior=True, car_class_id=1, bus_class_id=2, truck_class_id=3)
+    road5 = {0: "Person", 1: "Car", 2: "Bus", 3: "Truck", 4: "TwoWheeler"}
+    assert _resolve_hybrid_class_ids(road5, hcfg) == (True, 1, 2, 3)
+
+    coco = {0: "person", 1: "bicycle", 2: "car", 3: "motorcycle", 5: "bus", 7: "truck"}
+    assert _resolve_hybrid_class_ids(coco, hcfg) == (True, 2, 5, 7)
+
+    unrelated = {0: "cat", 1: "dog"}
+    assert _resolve_hybrid_class_ids(unrelated, hcfg)[0] is False
+
+
+def test_ws_telemetry_omits_null_risks_and_boxes(monkeypatch):
+    from fastapi.testclient import TestClient
+    from yolobase.api import server as api_server
+    from yolobase.pipeline import PipelineMetrics
+
+    class _FakeTraffic:
+        def get_stream_boxes(self, cid):
+            return {"stream_id": cid, "frame_id": 1, "boxes": []} if cid == "cam01" else None
+
+    class _FakeRisk:
+        def get_stream_risk(self, cid):
+            return {"stream_id": cid, "risk_score": 0.1, "risk_level": "normal", "stale": False} if cid == "cam01" else None
+
+    class _FakePipeline:
+        def __init__(self, _cfg):
+            self.stream_ids = ["cam01", "cam02"]
+            self.traffic_plugin = _FakeTraffic()
+            self.risk_plugin = _FakeRisk()
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+        def get_metrics(self):
+            return PipelineMetrics(running=True, backend="pytorch_fast", num_streams=2)
+
+        def get_streams_summary(self):
+            return []
+
+        def get_fps_history(self):
+            return []
+
+    monkeypatch.setattr(api_server, "YoloPipeline", _FakePipeline)
+    app = api_server.create_app()
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/telemetry") as ws:
+            payload = ws.receive_json()
+    assert payload["boxes"] == {"cam01": {"stream_id": "cam01", "frame_id": 1, "boxes": []}}
+    assert payload["risks"] == {"cam01": {"stream_id": "cam01", "risk_score": 0.1, "risk_level": "normal", "stale": False}}
+
+
+def test_road_network_endpoint_serves_static_copy_without_stream_urls(monkeypatch):
+    """GET /api/v1/road-network serves pre-saved static GIS data and strips upstream rtsp/webrtc URLs."""
+    from fastapi.testclient import TestClient
+    from yolobase.api import server as api_server
+    from yolobase.config import AppConfig, load_config
+    from yolobase.pipeline import PipelineMetrics
+
+    class _NoopPipeline:
+        def __init__(self, _cfg):
+            self.stream_ids = []
+            self.traffic_plugin = None
+            self.risk_plugin = None
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+        def get_metrics(self):
+            return PipelineMetrics(running=True)
+
+        def get_streams_summary(self):
+            return []
+
+        def get_fps_history(self):
+            return []
+
+    monkeypatch.setattr(api_server, "YoloPipeline", _NoopPipeline)
+
+    # Configured sandbox static GIS file
+    cfg = load_config(BASE_DIR / "config.sandbox.yaml")
+    with TestClient(api_server.create_app(cfg)) as client:
+        resp = client.get("/api/v1/road-network")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert len(body["cameras"]) == 30
+        assert len(body["roads"]) >= 30
+        for cam in body["cameras"]:
+            assert "rtsp_url" not in cam
+            assert "webrtc_url" not in cam
+
+    # Unconfigured -> 404
+    empty_cfg = AppConfig()
+    with TestClient(api_server.create_app(empty_cfg)) as client:
+        assert client.get("/api/v1/road-network").status_code == 404
+
+
+def test_vehicles_endpoint_returns_bev_projected_tracks_and_flags_conflicts(monkeypatch):
+    """GET /api/v1/vehicles converts pure-vision world (x, z) to (x, y_bp) and marks risk conflicts."""
+    import time
+    from fastapi.testclient import TestClient
+    from yolobase.api import server as api_server
+    from yolobase.config import AppConfig
+    from yolobase.pipeline import PipelineMetrics
+    from yolobase.plugins.base import StreamFrameResult, TrackedObject
+    from yolobase.plugins.traffic import TrafficAnalyticsPlugin
+
+    plugin = TrafficAnalyticsPlugin()
+    plugin.on_start(["cam01"])
+    now = time.time()
+    plugin.on_batch_results(
+        [
+            StreamFrameResult(
+                slot_idx=0,
+                stream_id="cam01",
+                frame_id=1,
+                timestamp_s=now,
+                timestamp_ms=int(now * 1000),
+                frame_width=640,
+                frame_height=360,
+                objects=[
+                    TrackedObject(track_id=11, class_id=2, class_name="car", bbox=[10, 10, 50, 50], confidence=0.9, speed_kmh=42.5, world_x=100.0, world_z=-215.0),
+                    TrackedObject(track_id=12, class_id=0, class_name="person", bbox=[10, 10, 20, 40], confidence=0.8, speed_kmh=3.0, world_x=102.0, world_z=-210.0),
+                    TrackedObject(track_id=13, class_id=7, class_name="truck", bbox=[60, 10, 120, 80], confidence=0.85, speed_kmh=30.0, world_x=None, world_z=None),
+                ],
+                vehicle_count=3,
+                entry_count=0,
+                exit_count=0,
+                flow_per_min=10.0,
+                avg_speed_kmh=36.0,
+                max_speed_kmh=42.5,
+            )
+        ]
+    )
+
+    class _FakeRisk:
+        def get_snapshot(self):
+            return {"streams": {"cam01": {"stale": False, "conflicts": [{"follower_id": 11, "leader_id": 99}]}}}
+
+    class _FakePipeline:
+        def __init__(self, _cfg):
+            self.stream_ids = ["cam01"]
+            self.traffic_plugin = plugin
+            self.risk_plugin = _FakeRisk()
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+        def get_metrics(self):
+            return PipelineMetrics(running=True)
+
+        def get_streams_summary(self):
+            return []
+
+        def get_fps_history(self):
+            return []
+
+    monkeypatch.setattr(api_server, "YoloPipeline", _FakePipeline)
+    with TestClient(api_server.create_app(AppConfig())) as client:
+        resp = client.get("/api/v1/vehicles")
+        assert resp.status_code == 200
+        vehicles = resp.json()["vehicles"]
+    assert vehicles == [
+        {"id": 11, "stream_id": "cam01", "type": "car", "x": 100.0, "y_bp": 215.0, "speed_kmh": 42.5, "anomaly": True}
+    ]
+
+
+def test_frame_jpeg_exposes_frame_metadata_headers_and_caches_meta(monkeypatch):
+    """GET /api/v1/streams/{id}/frame.jpg exposes X-Frame-Id and X-Frame-Timestamp-Ms; cache preserves them."""
+    from fastapi.testclient import TestClient
+    from yolobase.api import server as api_server
+    from yolobase.config import AppConfig
+    from yolobase.native import PyFrameHub
+    from yolobase.pipeline import PipelineMetrics, YoloPipeline
+
+    # 1. Pipeline preview cache retains the cached frame's metadata when throttling re-encode
+    cfg = AppConfig()
+    cfg.preview.max_fps = 1
+    pipe = YoloPipeline(cfg)
+    hub = PyFrameHub(1, 32, 48, 3)
+    pipe._hub = hub
+    pipe._stream_id_to_slot = {"cam01": 0}
+    hub.push_frame(0, np.zeros((32, 48, 3), dtype=np.uint8), 10, 12.345)
+    first = pipe.get_preview_jpeg_with_meta("cam01")
+    assert first is not None and first[1] == 10 and abs(first[2] - 12345.0) < 1e-3
+    hub.push_frame(0, np.full((32, 48, 3), 120, dtype=np.uint8), 11, 12.412)
+    throttled = pipe.get_preview_jpeg_with_meta("cam01")
+    assert throttled is not None and throttled[0] == first[0]
+    assert throttled[1] == 10 and abs(throttled[2] - 12345.0) < 1e-3
+
+    # 2. HTTP endpoint exposes headers and returns 404 when missing
+    class _FakePipeline:
+        def __init__(self, _cfg):
+            self.stream_ids = ["cam01"]
+            self.traffic_plugin = None
+            self.risk_plugin = None
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+        def get_metrics(self):
+            return PipelineMetrics(running=True)
+
+        def get_streams_summary(self):
+            return []
+
+        def get_fps_history(self):
+            return []
+
+        def get_preview_jpeg_with_meta(self, stream_id, *, overlay=False, style="3d"):
+            if stream_id == "cam01":
+                return b"\xff\xd8\xff\xd9", 42, 98765.432
+            return None
+
+    monkeypatch.setattr(api_server, "YoloPipeline", _FakePipeline)
+    with TestClient(api_server.create_app(AppConfig())) as client:
+        r = client.get("/api/v1/streams/cam01/frame.jpg?overlay=true", headers={"Origin": "http://localhost:5174"})
+        assert r.status_code == 200
+        assert r.headers["cache-control"] == "no-store"
+        assert r.headers["x-frame-id"] == "42"
+        assert r.headers["x-frame-timestamp-ms"] == "98765.432"
+        exposed = {h.strip().lower() for h in r.headers.get("access-control-expose-headers", "").split(",")}
+        assert {"x-frame-id", "x-frame-timestamp-ms"} <= exposed
+        assert client.get("/api/v1/streams/missing/frame.jpg").status_code == 404
+
+
+
+
+
 
 
 

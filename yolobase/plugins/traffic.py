@@ -66,6 +66,9 @@ class TrafficAnalyticsPlugin(BasePlugin):
                         ]
                     if o.cuboid_2d is not None:
                         item["cuboid_2d"] = o.cuboid_2d
+                    if o.world_x is not None and o.world_z is not None:
+                        item["world_x"] = round(o.world_x, 2)
+                        item["world_z"] = round(o.world_z, 2)
                     boxes.append(item)
                 enriched = [
                     {
@@ -87,6 +90,7 @@ class TrafficAnalyticsPlugin(BasePlugin):
                     "stream_id": cid,
                     "frame_id": r.frame_id,
                     "timestamp_ms": r.timestamp_ms,
+                    "updated_wall_s": now,
                     "frame_width": fw,
                     "frame_height": fh,
                     "vehicle_count": r.vehicle_count,
@@ -140,6 +144,36 @@ class TrafficAnalyticsPlugin(BasePlugin):
                 "avg_speed_kmh": round(avg_spd, 2),
                 "sample_count": len(samples),
             }
+
+    def get_all_vehicles(self, max_age_s: float = 3.0) -> list[dict[str, Any]]:
+        """Return latest pure-vision BEV-projected tracked vehicles across all active streams."""
+        cutoff = time.time() - max_age_s
+        out: list[dict[str, Any]] = []
+        with self._lock:
+            for cid, snap in self._latest.items():
+                if float(snap.get("updated_wall_s", 0.0)) < cutoff:
+                    continue
+                for b in snap.get("boxes", ()):
+                    wx = b.get("world_x")
+                    wz = b.get("world_z")
+                    if wx is None or wz is None:
+                        continue
+                    cname = str(b.get("class_name", "car")).lower()
+                    if cname == "person":
+                        continue
+                    spd = float(b.get("speed", 0.0))
+                    out.append(
+                        {
+                            "id": int(b.get("track_id", 0)),
+                            "stream_id": cid,
+                            "type": cname,
+                            "x": float(wx),
+                            "y_bp": round(-float(wz), 2),
+                            "speed_kmh": spd,
+                            "anomaly": False,
+                        }
+                    )
+        return out
 
     def get_snapshot(self) -> dict[str, Any]:
         with self._lock:

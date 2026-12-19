@@ -292,10 +292,13 @@ class _PyStreamState:
 
         f32_rows = []
         i32_rows = []
+        row_states = []
         ground_cache = []
         speeds = []
         has_bev = self.bev is not None
         max_hist_s = self._MAX_WIN_S + 0.15
+        for prev_st in self.tracks.values():
+            prev_st["active"] = False
 
         for idx in range(len(high)):
             row = high[idx]
@@ -325,6 +328,14 @@ class _PyStreamState:
                 s_clamped = max(0.05, min(1.0, score))
                 st = {
                     "box": [x1, y1, x2, y2],
+                    "score": score,
+                    "vx_px": 0.0,
+                    "vy_px": 0.0,
+                    "pred_t": ts,
+                    "active": True,
+                    "section_id": 0,
+                    "preceding_id": -1,
+                    "space_headway": 0.0,
                     "traj": [(gx, gz, cx, anchor_y, sig_m, ts)],
                     "speed": self.cold_start_kmh,
                     "vx_mps": 0.0,
@@ -336,6 +347,7 @@ class _PyStreamState:
                     "last_moved": ts,
                     "last_seen": ts,
                     "prev_cx": cx,
+                    "prev_cy": cy_mid,
                     "in_zone": (self.zx1 < cx < self.zx2 and self.zy1 < cy_mid < self.zy2),
                     "has_valid_speed": False,
                     "has_prev_vel": False,
@@ -344,7 +356,19 @@ class _PyStreamState:
                 }
                 self.tracks[tid] = st
             else:
+                dt_obs = ts - st["last_seen"]
+                if 0.005 <= dt_obs <= 1.0:
+                    inst_vx = (cx - st.get("prev_cx", cx)) / dt_obs
+                    inst_vy = (cy_mid - st.get("prev_cy", cy_mid)) / dt_obs
+                    st["vx_px"] = st["vx_px"] * 0.4 + inst_vx * 0.6
+                    st["vy_px"] = st["vy_px"] * 0.4 + inst_vy * 0.6
+                elif dt_obs > 1.0:
+                    st["vx_px"] = 0.0
+                    st["vy_px"] = 0.0
                 st["box"] = [x1, y1, x2, y2]
+                st["score"] = score
+                st["pred_t"] = ts
+                st["active"] = True
                 st["sz_ema"] = st["sz_ema"] * 0.85 + sz_px * 0.15
                 st["traj"].append((gx, gz, cx, anchor_y, sig_m, ts))
                 cutoff_max = ts - max_hist_s
@@ -366,6 +390,8 @@ class _PyStreamState:
 
             sec_id = 1 if cx < st["prev_cx"] else 0
             st["prev_cx"] = cx
+            st["prev_cy"] = cy_mid
+            st["section_id"] = sec_id
 
             vel_kmh = st["speed"]
             if len(st["traj"]) >= 2:
@@ -483,6 +509,7 @@ class _PyStreamState:
 
             f32_rows.append([x1, y1, x2, y2, score, vel_kmh, vel_mps, st["accel"], 0.0])
             i32_rows.append([tid, stable_cid, sec_id, -1])
+            row_states.append(st)
             ground_cache.append((gx, gz, st["vx_mps"], st["vz_mps"]))
             speeds.append(vel_kmh)
 
@@ -544,7 +571,72 @@ class _PyStreamState:
                 else:
                     f32_rows[i][8] = best_dy * self.pixel_to_meter * self._perspective_scale(cyi)
 
+        for i, st in enumerate(row_states):
+            st["preceding_id"] = i32_rows[i][3]
+            st["space_headway"] = f32_rows[i][8]
+
         # Prune stale
+        self.entries = [(t, i) for t, i in self.entries if t > ts - 60.0]
+        self.exits = [(t, i) for t, i in self.exits if t > ts - 60.0]
+        for tid in [k for k, v in self.tracks.items() if ts - v["last_seen"] > 10.0]:
+            del self.tracks[tid]
+
+        ec, xc = len(self.entries), len(self.exits)
+        summary = [
+            float(len(f32_rows)),
+            float(ec),
+            float(xc),
+            float(max(ec, xc)),
+            float(np.mean(speeds)) if speeds else 0.0,
+            float(np.max(speeds)) if speeds else 0.0,
+        ]
+        return f32_rows, i32_rows, summary
+
+    def predict_only(self, ts: float, max_gap_s: float = 1.0):
+        """Propagate active tracks with constant pixel velocity on skipped detection frames."""
+        f32_rows = []
+        i32_rows = []
+        speeds = []
+        fw = float(self.frame_w)
+        fh = float(self.frame_h)
+
+        for tid, st in self.tracks.items():
+            if not st.get("active", False):
+                continue
+            gap = ts - st["last_seen"]
+            if gap > max_gap_s:
+                st["active"] = False
+                continue
+            dt = min(max(0.0, ts - st.get("pred_t", st["last_seen"])), 0.5)
+            bx1, by1, bx2, by2 = st["box"]
+            bw = bx2 - bx1
+            bh = by2 - by1
+            dx = st.get("vx_px", 0.0) * dt
+            dy = st.get("vy_px", 0.0) * dt
+            nx1 = max(0.0, min(fw - bw, bx1 + dx))
+            ny1 = max(0.0, min(fh - bh, by1 + dy))
+            nx2 = nx1 + bw
+            ny2 = ny1 + bh
+            st["box"] = [nx1, ny1, nx2, ny2]
+            st["pred_t"] = ts
+
+            spd = float(st["speed"])
+            f32_rows.append([
+                nx1, ny1, nx2, ny2,
+                float(st.get("score", self.high_thresh)),
+                spd,
+                spd / 3.6,
+                float(st["accel"]),
+                float(st.get("space_headway", 0.0)),
+            ])
+            i32_rows.append([
+                tid,
+                int(st["class_id"]),
+                int(st.get("section_id", 0)),
+                int(st.get("preceding_id", -1)),
+            ])
+            speeds.append(spd)
+
         self.entries = [(t, i) for t, i in self.entries if t > ts - 60.0]
         self.exits = [(t, i) for t, i in self.exits if t > ts - 60.0]
         for tid in [k for k, v in self.tracks.items() if ts - v["last_seen"] > 10.0]:
@@ -616,7 +708,33 @@ class PyStreamEngine:
         flat_dets: np.ndarray,
         predict_only_flags: np.ndarray,
     ):
-        return self.process_batch(slot_indices, timestamps, det_offsets, flat_dets)
+        B = len(slot_indices)
+        has_flags = predict_only_flags is not None and len(predict_only_flags) == B
+        if not has_flags:
+            return self.process_batch(slot_indices, timestamps, det_offsets, flat_dets)
+
+        out_offsets = np.zeros(B + 1, dtype=np.int32)
+        all_f32: list[list[float]] = []
+        all_i32: list[list[int]] = []
+        summaries = np.zeros((B, 6), dtype=np.float32)
+
+        for b in range(B):
+            slot = int(slot_indices[b])
+            ts = float(timestamps[b])
+            if int(predict_only_flags[b]) != 0:
+                f_rows, i_rows, summ = self._streams[slot].predict_only(ts)
+            else:
+                s, e = int(det_offsets[b]), int(det_offsets[b + 1])
+                dets = flat_dets[s:e]
+                f_rows, i_rows, summ = self._streams[slot].update(dets, ts)
+            all_f32.extend(f_rows)
+            all_i32.extend(i_rows)
+            summaries[b] = summ
+            out_offsets[b + 1] = len(all_f32)
+
+        f32_arr = np.asarray(all_f32, dtype=np.float32).reshape(-1, 9) if all_f32 else np.empty((0, 9), dtype=np.float32)
+        i32_arr = np.asarray(all_i32, dtype=np.int32).reshape(-1, 4) if all_i32 else np.empty((0, 4), dtype=np.int32)
+        return out_offsets, f32_arr, i32_arr, summaries
 
     def process_batch(
         self,

@@ -9,9 +9,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from yolobase.config import BASE_DIR, AppConfig, load_config
@@ -99,6 +99,7 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-Frame-Id", "X-Frame-Timestamp-Ms"],
     )
 
     frontend_index = BASE_DIR / "frontend" / "index.html"
@@ -114,6 +115,57 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
         p = get_pipeline()
         m = p.get_metrics()
         return {"status": "ok", "running": m.running, "total_fps": m.total_fps, "per_stream_fps": m.per_stream_fps}
+
+    road_network_cache: dict[str, Any] = {"mtime": None, "data": None}
+
+    @app.get("/api/v1/road-network")
+    async def get_road_network():
+        """Serve pre-saved static GIS road network & camera layout metadata (no upstream stream URLs)."""
+        raw_path = (cfg.analytics.road_network_file or "").strip()
+        if not raw_path:
+            raise HTTPException(status_code=404, detail="Static road network is not configured")
+        net_path = cfg.resolve_path(raw_path)
+        if not net_path.is_file():
+            raise HTTPException(status_code=404, detail=f"Road network file not found: {raw_path}")
+        mtime = net_path.stat().st_mtime
+        if road_network_cache["mtime"] != mtime or road_network_cache["data"] is None:
+            data = json.loads(net_path.read_text(encoding="utf-8"))
+            if isinstance(data.get("cameras"), list):
+                data = {
+                    **data,
+                    "cameras": [
+                        {k: v for k, v in cam.items() if k not in ("rtsp_url", "webrtc_url")}
+                        for cam in data["cameras"]
+                        if isinstance(cam, dict)
+                    ],
+                }
+            road_network_cache["mtime"] = mtime
+            road_network_cache["data"] = data
+        return JSONResponse(road_network_cache["data"], headers={"Cache-Control": "public, max-age=60"})
+
+    @app.get("/api/v1/vehicles")
+    async def get_vehicles():
+        """Return latest pure-vision BEV-projected tracked vehicles across all calibrated streams."""
+        p = get_pipeline()
+        if p.traffic_plugin is None:
+            return {"vehicles": []}
+        vehicles = p.traffic_plugin.get_all_vehicles()
+        if p.risk_plugin is not None and vehicles:
+            conflict_ids: set[tuple[str, int]] = set()
+            snap = p.risk_plugin.get_snapshot()
+            for sid, rk in (snap.get("streams") or {}).items():
+                if not rk or rk.get("stale"):
+                    continue
+                for cf in rk.get("conflicts") or ():
+                    if "follower_id" in cf:
+                        conflict_ids.add((sid, int(cf["follower_id"])))
+                    if "leader_id" in cf:
+                        conflict_ids.add((sid, int(cf["leader_id"])))
+            if conflict_ids:
+                for v in vehicles:
+                    if (v["stream_id"], v["id"]) in conflict_ids:
+                        v["anomaly"] = True
+        return {"vehicles": vehicles}
 
     @app.get("/api/v1/models")
     async def list_models():
@@ -253,24 +305,38 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
         style: str = Query(default="3d"),
     ):
         p = get_pipeline()
-        jpg = await asyncio.to_thread(p.get_preview_jpeg, stream_id, overlay=overlay, style=style)
-        if jpg is None:
+        res = await asyncio.to_thread(p.get_preview_jpeg_with_meta, stream_id, overlay=overlay, style=style)
+        if res is None:
             raise HTTPException(status_code=404, detail=f"No frame available for {stream_id}")
-        return Response(content=jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+        jpg, frame_id, frame_ts_ms = res
+        return Response(
+            content=jpg,
+            media_type="image/jpeg",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Frame-Id": str(frame_id),
+                "X-Frame-Timestamp-Ms": f"{frame_ts_ms:.3f}",
+            },
+        )
 
     @app.get("/api/v1/streams/{stream_id}/mjpeg")
     async def stream_mjpeg(
         stream_id: str,
+        request: Request,
         fps: int = Query(default=15, ge=1, le=30),
         overlay: bool = Query(default=False),
         style: str = Query(default="3d"),
     ):
         """On-demand MJPEG preview for a single camera (only encodes while viewer is connected)."""
         p = get_pipeline()
+        if stream_id not in p.stream_ids:
+            raise HTTPException(status_code=404, detail=f"Stream {stream_id} not found")
         interval = 1.0 / fps
 
         async def gen():
             while True:
+                if await request.is_disconnected():
+                    break
                 jpg = await asyncio.to_thread(p.get_preview_jpeg, stream_id, overlay=overlay, style=style)
                 if jpg is not None:
                     yield (
@@ -282,7 +348,11 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
                     )
                 await asyncio.sleep(interval)
 
-        return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=frame")
+        return StreamingResponse(
+            gen(),
+            media_type="multipart/x-mixed-replace; boundary=frame",
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate", "X-Accel-Buffering": "no"},
+        )
 
     @app.websocket("/ws/telemetry")
     async def ws_telemetry(ws: WebSocket):
@@ -311,16 +381,18 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
                         b = p.traffic_plugin.get_stream_boxes(cid)
                         if b is not None:
                             boxes_map[cid] = b
+                risks_map: dict[str, Any] = {}
+                if p.risk_plugin is not None:
+                    for cid in active_ids:
+                        rk = p.risk_plugin.get_stream_risk(cid)
+                        if rk is not None:
+                            risks_map[cid] = rk
                 payload = {
                     "metrics": p.get_metrics().__dict__,
                     "streams": p.get_streams_summary(),
                     "history": p.get_fps_history(),
                     "boxes": boxes_map,
-                    "risks": (
-                        {cid: p.risk_plugin.get_stream_risk(cid) for cid in active_ids}
-                        if p.risk_plugin is not None
-                        else {}
-                    ),
+                    "risks": risks_map,
                 }
                 await ws.send_text(json.dumps(payload))
                 await asyncio.sleep(0.1)  # 10Hz telemetry + box overlay push

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import math
+from pathlib import Path
 import threading
 import time
 from collections import deque
@@ -48,6 +49,45 @@ from yolobase.plugins import BasePlugin, StreamFrameResult, TrackedObject, Traff
 from yolobase.risk import RiskAssessmentPlugin
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_hybrid_class_ids(class_names: dict[int, str], hcfg: Any) -> tuple[bool, int, int, int]:
+    """Align HybridMotionVerifier vehicle class IDs with the active model's label map.
+
+    Prevents a COCO 80-class model (car=2, bus=5, truck=7) from being reclassified
+    using the 5-class road taxonomy defaults (car=1, bus=2, truck=3).
+    """
+    enabled = bool(hcfg.enable_3d_size_prior)
+    car_id = int(hcfg.car_class_id)
+    bus_id = int(hcfg.bus_class_id)
+    truck_id = int(hcfg.truck_class_id)
+    if not class_names:
+        return enabled, car_id, bus_id, truck_id
+
+    norm_by_id = {int(k): str(v).strip().lower() for k, v in class_names.items()}
+    if (
+        norm_by_id.get(car_id) == "car"
+        and norm_by_id.get(bus_id) == "bus"
+        and norm_by_id.get(truck_id) == "truck"
+    ):
+        return enabled, car_id, bus_id, truck_id
+
+    id_by_name: dict[str, int] = {}
+    for cid, name in norm_by_id.items():
+        id_by_name.setdefault(name, cid)
+    if "car" in id_by_name and "bus" in id_by_name and "truck" in id_by_name:
+        logger.info(
+            "Aligned hybrid_cv 3D size prior class IDs to model taxonomy: car=%d, bus=%d, truck=%d",
+            id_by_name["car"], id_by_name["bus"], id_by_name["truck"],
+        )
+        return enabled, id_by_name["car"], id_by_name["bus"], id_by_name["truck"]
+
+    if enabled:
+        logger.warning(
+            "Disabling hybrid_cv 3D size prior: model taxonomy lacks matching car/bus/truck labels (%s)",
+            list(norm_by_id.values())[:10],
+        )
+    return False, car_id, bus_id, truck_id
 
 
 @dataclass(slots=True)
@@ -182,7 +222,7 @@ class YoloPipeline:
         self._fps_history: deque[dict[str, float]] = deque(maxlen=60)
 
         self._preview_cache_lock = threading.Lock()
-        self._preview_cache: dict[tuple[int, bool, str], tuple[int, float, bytes]] = {}
+        self._preview_cache: dict[tuple[int, bool, str], tuple[int, float, bytes, int, float]] = {}
 
         self._gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
 
@@ -280,31 +320,50 @@ class YoloPipeline:
                 if hcfg.enabled
                 else float(cfg.inference.conf_threshold)
             )
-            self._gpu_engine = create_inference_engine(
-                cfg.inference.backend,
-                model_path,
-                cache_dir=cache_dir,
-                imgsz=cfg.inference.imgsz,
-                half=cfg.inference.half,
-                precision=cfg.inference.precision,
-                use_cuda_graph=cfg.inference.use_cuda_graph,
-                roi=cfg.inference.roi,
-                calib_dir=calib_dir,
-                calib_images=cfg.inference.calib_images,
-                conf_threshold=engine_conf,
-                iou_threshold=cfg.inference.iou_threshold,
-                max_det=cfg.inference.max_det,
-                max_batch=gpu_max_batch if (detect_stride == 1 or use_selected_pack) else pack_cap,
-                frame_h=h,
-                frame_w=w,
-                class_filter=cfg.inference.class_filter,
-                fused_preprocess=cfg.inference.fused_preprocess,
-            )
+            requested_backend = cfg.inference.backend.strip().lower()
+            effective_backend = requested_backend
+            if requested_backend == "tensorrt" and not TRT_AVAILABLE:
+                logger.warning(
+                    "TensorRT is not installed in this Python environment; falling back to 'pytorch_fast'."
+                )
+                effective_backend = "pytorch_fast"
+
+            try:
+                self._gpu_engine = create_inference_engine(
+                    effective_backend,
+                    model_path,
+                    cache_dir=cache_dir,
+                    imgsz=cfg.inference.imgsz,
+                    half=cfg.inference.half,
+                    precision=cfg.inference.precision,
+                    use_cuda_graph=cfg.inference.use_cuda_graph,
+                    roi=cfg.inference.roi,
+                    calib_dir=calib_dir,
+                    calib_images=cfg.inference.calib_images,
+                    conf_threshold=engine_conf,
+                    iou_threshold=cfg.inference.iou_threshold,
+                    max_det=cfg.inference.max_det,
+                    max_batch=gpu_max_batch if (detect_stride == 1 or use_selected_pack) else pack_cap,
+                    frame_h=h,
+                    frame_w=w,
+                    class_filter=cfg.inference.class_filter,
+                    fused_preprocess=cfg.inference.fused_preprocess,
+                )
+            except FileNotFoundError as exc:
+                if not Path(model_path).is_file():
+                    raise FileNotFoundError(
+                        f"Missing YOLO model weights (.pt): {model_path}. "
+                        "Place the weights file at that path or update inference.model_path in your config."
+                    ) from exc
+                raise
             self._gpu_engine.warmup(batch_size=gpu_max_batch)
 
             self._hybrid_verifier = None
             self._transformer_auditor = None
             if hcfg.enabled:
+                use_size_prior, car_cid, bus_cid, truck_cid = _resolve_hybrid_class_ids(
+                    self._gpu_engine.class_names, hcfg
+                )
                 self._hybrid_verifier = HybridMotionVerifier(
                     num_streams=n_streams,
                     frame_w=w,
@@ -314,13 +373,13 @@ class YoloPipeline:
                     bg_alpha=float(hcfg.bg_alpha),
                     fg_diff_thresh=float(hcfg.fg_diff_thresh),
                     enable_blob_rescue=bool(hcfg.enable_blob_rescue),
-                    enable_3d_size_prior=bool(hcfg.enable_3d_size_prior),
+                    enable_3d_size_prior=use_size_prior,
                     max_car_phys_height_m=float(hcfg.max_car_phys_height_m),
                     max_car_phys_area_m2=float(hcfg.max_car_phys_area_m2),
                     anchor_y_ratio=float(cfg.analytics.anchor_y_ratio),
-                    car_class_id=int(hcfg.car_class_id),
-                    bus_class_id=int(hcfg.bus_class_id),
-                    truck_class_id=int(hcfg.truck_class_id),
+                    car_class_id=car_cid,
+                    bus_class_id=bus_cid,
+                    truck_class_id=truck_cid,
                 )
                 if hcfg.transformer_audit_enabled and hcfg.transformer_model_path:
                     t_path = str(cfg.resolve_path(hcfg.transformer_model_path))
@@ -392,7 +451,7 @@ class YoloPipeline:
 
             logger.info(
                 "YoloPipeline started: streams=%d, pack=%d, stride=%d, backend=%s(%s), cuda_graph=%s, roi=%s",
-                n_streams, pack_cap, detect_stride, cfg.inference.backend, self._gpu_engine.precision,
+                n_streams, pack_cap, detect_stride, self._gpu_engine.backend_name, self._gpu_engine.precision,
                 self._gpu_engine.cuda_graph_active, cfg.inference.roi,
             )
 
@@ -852,6 +911,8 @@ class YoloPipeline:
                 cname = class_names.get(cls_id, str(cls_id))
                 bbox = [float(f_row[0]), float(f_row[1]), float(f_row[2]), float(f_row[3])]
                 cuboid_2d = None
+                world_x: Optional[float] = None
+                world_z: Optional[float] = None
                 if H_mat is not None and h_map is not None:
                     # Skip heading update while bbox is clipped by frame border (prevents edge-slide yaw bias)
                     edge_m = max(4.0, 0.012 * min(float(cal.frame_w), float(cal.frame_h)))
@@ -867,6 +928,14 @@ class YoloPipeline:
                     if abs(gw) > 1e-6:
                         gx = float(H_mat[0, 0] * u_a + H_mat[0, 1] * v_a + H_mat[0, 2]) / gw
                         gz = float(H_mat[1, 0] * u_a + H_mat[1, 1] * v_a + H_mat[1, 2]) / gw
+                        vp_ok = (cal.vp_y is None) or (v_a > float(cal.vp_y) + 4.0)
+                        if vp_ok and math.isfinite(gx) and math.isfinite(gz):
+                            dist_ok = True
+                            if cal.cam_pos is not None:
+                                dist_ok = math.hypot(gx - float(cal.cam_pos[0]), gz - float(cal.cam_pos[2])) <= 115.0
+                            if dist_ok and -520.0 <= gx <= 520.0 and -380.0 <= gz <= 380.0:
+                                world_x = gx
+                                world_z = gz
                         prev = h_map.get(tid)
                         if prev is None:
                             if not is_clipped:
@@ -914,6 +983,8 @@ class YoloPipeline:
                         preceding_id=int(i_row[3]),
                         space_headway_m=float(f_row[8]),
                         cuboid_2d=cuboid_2d,
+                        world_x=world_x,
+                        world_z=world_z,
                     )
                 )
             if h_map is not None and len(h_map) > 128:
@@ -1149,27 +1220,32 @@ class YoloPipeline:
             )
         return vis
 
-    def get_preview_jpeg(self, stream_id: str, *, overlay: bool = False, style: str = "3d") -> Optional[bytes]:
+    def get_preview_jpeg_with_meta(
+        self, stream_id: str, *, overlay: bool = False, style: str = "3d"
+    ) -> Optional[tuple[bytes, int, float]]:
+        """Return (jpeg_bytes, frame_id, frame_timestamp_ms) for the latest preview frame."""
         slot = self._stream_id_to_slot.get(stream_id)
         hub = self._hub
         if slot is None or hub is None:
             return None
 
-        frame, fid, _ts = hub.read_latest(slot)
+        frame, fid, ts_s = hub.read_latest(slot)
         if frame is None or fid < 0:
             return None
 
+        frame_id = int(fid)
+        frame_ts_ms = round(float(ts_s) * 1000.0, 3)
         snapshot = self._traffic_plugin.get_stream_boxes(stream_id) if (overlay and self._traffic_plugin) else None
         norm_style = (style or "3d").lower()
         cache_key = (slot, bool(overlay), norm_style if overlay else "")
-        cache_fid = int(fid) if not overlay else (int(fid) * 1000003 + int(snapshot.get("frame_id", -1) if snapshot else -1))
+        cache_fid = frame_id if not overlay else (frame_id * 1000003 + int(snapshot.get("frame_id", -1) if snapshot else -1))
 
         now = time.perf_counter()
         min_interval = 1.0 / max(1, self.config.preview.max_fps)
         with self._preview_cache_lock:
             cached = self._preview_cache.get(cache_key)
             if cached is not None and (cached[0] == cache_fid or now - cached[1] < min_interval):
-                return cached[2]
+                return cached[2], cached[3], cached[4]
 
         encode_frame = self.draw_boxes_overlay(frame, snapshot, style=norm_style) if overlay else frame
         ok, buf = cv2.imencode(
@@ -1179,8 +1255,12 @@ class YoloPipeline:
             return None
         jpg = buf.tobytes()
         with self._preview_cache_lock:
-            self._preview_cache[cache_key] = (cache_fid, now, jpg)
-        return jpg
+            self._preview_cache[cache_key] = (cache_fid, now, jpg, frame_id, frame_ts_ms)
+        return jpg, frame_id, frame_ts_ms
+
+    def get_preview_jpeg(self, stream_id: str, *, overlay: bool = False, style: str = "3d") -> Optional[bytes]:
+        res = self.get_preview_jpeg_with_meta(stream_id, overlay=overlay, style=style)
+        return res[0] if res is not None else None
 
     def get_metrics(self) -> PipelineMetrics:
         with self._metrics_lock:
@@ -1192,7 +1272,7 @@ class YoloPipeline:
             vram_res = torch.cuda.memory_reserved() / (1024 ** 2) if torch.cuda.is_available() else 0.0
             return PipelineMetrics(
                 running=self._running,
-                backend=self.config.inference.backend,
+                backend=self._gpu_engine.backend_name if self._gpu_engine else self.config.inference.backend,
                 model_name=self.config.inference.model_path,
                 imgsz=self.config.inference.imgsz,
                 precision=self._gpu_engine.precision if self._gpu_engine else self.config.inference.precision,

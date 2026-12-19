@@ -8,7 +8,7 @@ server:
 inference:
   # Available backends: "pytorch_fast" | "tensorrt" | "ultralytics"
   backend: "tensorrt"
-  model_path: "models/yolo11n.pt"
+  model_path: "models/road5_yolo26s_tight.pt"
   imgsz: 640
   half: true
   # TensorRT precision: "fp16" | "int8" | "fp32"
