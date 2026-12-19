@@ -40,3 +40,20 @@ logs/
 *.log
 .DS_Store
 Thumbs.db
+
+# Local SQLite databases, journals & uploaded order images
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.db-journal
+data/*.sqlite
+data/*.sqlite3
+data/orderImg/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm

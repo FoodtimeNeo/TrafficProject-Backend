@@ -104,6 +104,31 @@ class PreviewConfig(BaseModel):
     max_fps: int = 20
 
 
+class DatabaseConfig(BaseModel):
+    path: str = "data/traffic.db"
+    session_ttl_seconds: int = Field(default=86400, ge=60, le=30 * 86400)
+    order_img_dir: str = "data/orderImg"
+
+
+class VlmConfig(BaseModel):
+    """OpenAI-compatible multimodal VLM incident detection (pure multi-frame images)."""
+
+    enabled: bool = False
+    url: str = "https://api.openai.com/v1"
+    api_key: str = ""
+    model_name: str = ""
+    interval_s: float = Field(default=5.0, ge=1.0, le=300.0)
+    max_concurrency: int = Field(default=10, ge=1, le=64)
+    frame_buffer_size: int = Field(default=5, ge=1, le=12)
+    min_confidence: float = Field(default=0.85, ge=0.0, le=1.0)
+    consecutive_normal_threshold: int = Field(default=10, ge=1, le=100)
+    jpeg_quality: int = Field(default=85, ge=30, le=100)
+    timeout_s: float = Field(default=60.0, ge=5.0, le=300.0)
+    detect_temperature: float = Field(default=0.1, ge=0.0, le=2.0)
+    verify_enabled: bool = True
+    verify_temperature: float = Field(default=0.05, ge=0.0, le=2.0)
+
+
 class HybridCVConfig(BaseModel):
     """Traditional CV (Selective BG + BEV Geometry) + Optional Low-Freq Transformer Auditor."""
 
@@ -134,6 +159,8 @@ class AppConfig(BaseModel):
     ingest: IngestConfig = Field(default_factory=IngestConfig)
     preview: PreviewConfig = Field(default_factory=PreviewConfig)
     hybrid_cv: HybridCVConfig = Field(default_factory=HybridCVConfig)
+    database: DatabaseConfig = Field(default_factory=DatabaseConfig)
+    vlm: VlmConfig = Field(default_factory=VlmConfig)
 
     def resolve_path(self, rel_or_abs: str) -> Path:
         p = Path(rel_or_abs)

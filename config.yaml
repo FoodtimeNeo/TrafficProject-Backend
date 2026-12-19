@@ -77,3 +77,26 @@ ingest:
 preview:
   jpeg_quality: 75
   max_fps: 20
+
+database:
+  path: "data/traffic.db"
+  session_ttl_seconds: 86400
+  order_img_dir: "data/orderImg"
+
+# 多模态大模型（VLM）纯图像交通事件识别与自动建单（OpenAI 兼容协议）
+# API Key 建议通过环境变量 YOLOEX_VLM_API_KEY 注入，避免提交密钥到仓库
+vlm:
+  enabled: false
+  url: "https://api.openai.com/v1"
+  api_key: ""
+  model_name: ""
+  interval_s: 5.0
+  max_concurrency: 10
+  frame_buffer_size: 5
+  min_confidence: 0.85
+  consecutive_normal_threshold: 10
+  jpeg_quality: 85
+  timeout_s: 60.0
+  detect_temperature: 0.1
+  verify_enabled: true
+  verify_temperature: 0.05

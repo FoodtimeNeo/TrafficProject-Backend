@@ -4990,8 +4990,8 @@
         ],
         "on_bridge": false
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam01",
-      "webrtc_url": "http://127.0.0.1:8889/cam01/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam01",
+      "webrtc_url": "http://192.168.5.32:8889/cam01/whep"
     },
     {
       "id": "cam02",
@@ -5034,8 +5034,8 @@
         ],
         "on_bridge": false
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam02",
-      "webrtc_url": "http://127.0.0.1:8889/cam02/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam02",
+      "webrtc_url": "http://192.168.5.32:8889/cam02/whep"
     },
     {
       "id": "cam03",
@@ -5078,8 +5078,8 @@
         ],
         "on_bridge": false
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam03",
-      "webrtc_url": "http://127.0.0.1:8889/cam03/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam03",
+      "webrtc_url": "http://192.168.5.32:8889/cam03/whep"
     },
     {
       "id": "cam04",
@@ -5122,8 +5122,8 @@
         ],
         "on_bridge": false
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam04",
-      "webrtc_url": "http://127.0.0.1:8889/cam04/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam04",
+      "webrtc_url": "http://192.168.5.32:8889/cam04/whep"
     },
     {
       "id": "cam05",
@@ -5166,8 +5166,8 @@
         ],
         "on_bridge": false
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam05",
-      "webrtc_url": "http://127.0.0.1:8889/cam05/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam05",
+      "webrtc_url": "http://192.168.5.32:8889/cam05/whep"
     },
     {
       "id": "cam06",
@@ -5210,8 +5210,8 @@
         ],
         "on_bridge": true
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam06",
-      "webrtc_url": "http://127.0.0.1:8889/cam06/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam06",
+      "webrtc_url": "http://192.168.5.32:8889/cam06/whep"
     },
     {
       "id": "cam07",
@@ -5254,8 +5254,8 @@
         ],
         "on_bridge": true
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam07",
-      "webrtc_url": "http://127.0.0.1:8889/cam07/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam07",
+      "webrtc_url": "http://192.168.5.32:8889/cam07/whep"
     },
     {
       "id": "cam08",
@@ -5298,8 +5298,8 @@
         ],
         "on_bridge": false
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam08",
-      "webrtc_url": "http://127.0.0.1:8889/cam08/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam08",
+      "webrtc_url": "http://192.168.5.32:8889/cam08/whep"
     },
     {
       "id": "cam09",
@@ -5335,8 +5335,8 @@
         ],
         "on_bridge": false
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam09",
-      "webrtc_url": "http://127.0.0.1:8889/cam09/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam09",
+      "webrtc_url": "http://192.168.5.32:8889/cam09/whep"
     },
     {
       "id": "cam10",
@@ -5379,8 +5379,8 @@
         ],
         "on_bridge": false
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam10",
-      "webrtc_url": "http://127.0.0.1:8889/cam10/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam10",
+      "webrtc_url": "http://192.168.5.32:8889/cam10/whep"
     },
     {
       "id": "cam11",
@@ -5410,8 +5410,8 @@
       "mount": {
         "type": "tunnel"
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam11",
-      "webrtc_url": "http://127.0.0.1:8889/cam11/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam11",
+      "webrtc_url": "http://192.168.5.32:8889/cam11/whep"
     },
     {
       "id": "cam12",
@@ -5441,8 +5441,8 @@
       "mount": {
         "type": "tunnel"
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam12",
-      "webrtc_url": "http://127.0.0.1:8889/cam12/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam12",
+      "webrtc_url": "http://192.168.5.32:8889/cam12/whep"
     },
     {
       "id": "cam13",
@@ -5472,8 +5472,8 @@
       "mount": {
         "type": "tunnel"
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam13",
-      "webrtc_url": "http://127.0.0.1:8889/cam13/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam13",
+      "webrtc_url": "http://192.168.5.32:8889/cam13/whep"
     },
     {
       "id": "cam14",
@@ -5516,8 +5516,8 @@
         ],
         "on_bridge": false
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam14",
-      "webrtc_url": "http://127.0.0.1:8889/cam14/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam14",
+      "webrtc_url": "http://192.168.5.32:8889/cam14/whep"
     },
     {
       "id": "cam15",
@@ -5553,8 +5553,8 @@
         ],
         "on_bridge": false
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam15",
-      "webrtc_url": "http://127.0.0.1:8889/cam15/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam15",
+      "webrtc_url": "http://192.168.5.32:8889/cam15/whep"
     },
     {
       "id": "cam16",
@@ -5590,8 +5590,8 @@
         ],
         "on_bridge": false
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam16",
-      "webrtc_url": "http://127.0.0.1:8889/cam16/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam16",
+      "webrtc_url": "http://192.168.5.32:8889/cam16/whep"
     },
     {
       "id": "cam17",
@@ -5634,8 +5634,8 @@
         ],
         "on_bridge": false
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam17",
-      "webrtc_url": "http://127.0.0.1:8889/cam17/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam17",
+      "webrtc_url": "http://192.168.5.32:8889/cam17/whep"
     },
     {
       "id": "cam18",
@@ -5678,8 +5678,8 @@
         ],
         "on_bridge": false
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam18",
-      "webrtc_url": "http://127.0.0.1:8889/cam18/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam18",
+      "webrtc_url": "http://192.168.5.32:8889/cam18/whep"
     },
     {
       "id": "cam19",
@@ -5722,8 +5722,8 @@
         ],
         "on_bridge": true
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam19",
-      "webrtc_url": "http://127.0.0.1:8889/cam19/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam19",
+      "webrtc_url": "http://192.168.5.32:8889/cam19/whep"
     },
     {
       "id": "cam20",
@@ -5766,8 +5766,8 @@
         ],
         "on_bridge": false
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam20",
-      "webrtc_url": "http://127.0.0.1:8889/cam20/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam20",
+      "webrtc_url": "http://192.168.5.32:8889/cam20/whep"
     },
     {
       "id": "cam21",
@@ -5810,8 +5810,8 @@
         ],
         "on_bridge": true
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam21",
-      "webrtc_url": "http://127.0.0.1:8889/cam21/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam21",
+      "webrtc_url": "http://192.168.5.32:8889/cam21/whep"
     },
     {
       "id": "cam22",
@@ -5847,8 +5847,8 @@
         ],
         "on_bridge": false
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam22",
-      "webrtc_url": "http://127.0.0.1:8889/cam22/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam22",
+      "webrtc_url": "http://192.168.5.32:8889/cam22/whep"
     },
     {
       "id": "cam23",
@@ -5878,8 +5878,8 @@
       "mount": {
         "type": "pole"
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam23",
-      "webrtc_url": "http://127.0.0.1:8889/cam23/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam23",
+      "webrtc_url": "http://192.168.5.32:8889/cam23/whep"
     },
     {
       "id": "cam24",
@@ -5915,8 +5915,8 @@
         ],
         "on_bridge": false
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam24",
-      "webrtc_url": "http://127.0.0.1:8889/cam24/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam24",
+      "webrtc_url": "http://192.168.5.32:8889/cam24/whep"
     },
     {
       "id": "cam25",
@@ -5952,8 +5952,8 @@
         ],
         "on_bridge": false
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam25",
-      "webrtc_url": "http://127.0.0.1:8889/cam25/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam25",
+      "webrtc_url": "http://192.168.5.32:8889/cam25/whep"
     },
     {
       "id": "cam26",
@@ -5983,8 +5983,8 @@
       "mount": {
         "type": "pole"
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam26",
-      "webrtc_url": "http://127.0.0.1:8889/cam26/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam26",
+      "webrtc_url": "http://192.168.5.32:8889/cam26/whep"
     },
     {
       "id": "cam27",
@@ -6014,8 +6014,8 @@
       "mount": {
         "type": "pole"
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam27",
-      "webrtc_url": "http://127.0.0.1:8889/cam27/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam27",
+      "webrtc_url": "http://192.168.5.32:8889/cam27/whep"
     },
     {
       "id": "cam28",
@@ -6051,8 +6051,8 @@
         ],
         "on_bridge": false
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam28",
-      "webrtc_url": "http://127.0.0.1:8889/cam28/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam28",
+      "webrtc_url": "http://192.168.5.32:8889/cam28/whep"
     },
     {
       "id": "cam29",
@@ -6082,8 +6082,8 @@
       "mount": {
         "type": "pole"
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam29",
-      "webrtc_url": "http://127.0.0.1:8889/cam29/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam29",
+      "webrtc_url": "http://192.168.5.32:8889/cam29/whep"
     },
     {
       "id": "cam30",
@@ -6113,8 +6113,8 @@
       "mount": {
         "type": "pole"
       },
-      "rtsp_url": "rtsp://127.0.0.1:8554/cam30",
-      "webrtc_url": "http://127.0.0.1:8889/cam30/whep"
+      "rtsp_url": "rtsp://192.168.5.32:8554/cam30",
+      "webrtc_url": "http://192.168.5.32:8889/cam30/whep"
     }
   ],
   "environment": {

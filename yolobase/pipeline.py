@@ -1262,6 +1262,17 @@ class YoloPipeline:
         res = self.get_preview_jpeg_with_meta(stream_id, overlay=overlay, style=style)
         return res[0] if res is not None else None
 
+    def get_raw_frame(self, stream_id: str) -> tuple[Optional[np.ndarray], int, float]:
+        """Return the latest raw BGR frame for pure-image consumers such as VLM analysis."""
+        slot = self._stream_id_to_slot.get(stream_id)
+        hub = self._hub
+        if slot is None or hub is None:
+            return None, -1, 0.0
+        frame, fid, ts_s = hub.read_latest(slot)
+        if frame is None or int(fid) < 0:
+            return None, -1, 0.0
+        return frame, int(fid), float(ts_s)
+
     def get_metrics(self) -> PipelineMetrics:
         with self._metrics_lock:
             avg = lambda dq: round(float(np.mean(dq)), 2) if dq else 0.0

@@ -1097,9 +1097,15 @@ def test_resolve_hybrid_class_ids_matches_taxonomy():
     assert _resolve_hybrid_class_ids(unrelated, hcfg)[0] is False
 
 
-def test_ws_telemetry_omits_null_risks_and_boxes(monkeypatch):
+def _login_admin(client) -> None:
+    resp = client.post("/api/v1/auth/login", json={"account": "admin", "password": "123456"})
+    assert resp.status_code == 200, resp.text
+
+
+def test_ws_telemetry_omits_null_risks_and_boxes(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
     from yolobase.api import server as api_server
+    from yolobase.config import AppConfig
     from yolobase.pipeline import PipelineMetrics
 
     class _FakeTraffic:
@@ -1132,15 +1138,18 @@ def test_ws_telemetry_omits_null_risks_and_boxes(monkeypatch):
             return []
 
     monkeypatch.setattr(api_server, "YoloPipeline", _FakePipeline)
-    app = api_server.create_app()
+    cfg = AppConfig()
+    cfg.database.path = str(tmp_path / "test.db")
+    app = api_server.create_app(cfg)
     with TestClient(app) as client:
+        _login_admin(client)
         with client.websocket_connect("/ws/telemetry") as ws:
             payload = ws.receive_json()
     assert payload["boxes"] == {"cam01": {"stream_id": "cam01", "frame_id": 1, "boxes": []}}
     assert payload["risks"] == {"cam01": {"stream_id": "cam01", "risk_score": 0.1, "risk_level": "normal", "stale": False}}
 
 
-def test_road_network_endpoint_serves_static_copy_without_stream_urls(monkeypatch):
+def test_road_network_endpoint_serves_static_copy_without_stream_urls(monkeypatch, tmp_path):
     """GET /api/v1/road-network serves pre-saved static GIS data and strips upstream rtsp/webrtc URLs."""
     from fastapi.testclient import TestClient
     from yolobase.api import server as api_server
@@ -1172,7 +1181,9 @@ def test_road_network_endpoint_serves_static_copy_without_stream_urls(monkeypatc
 
     # Configured sandbox static GIS file
     cfg = load_config(BASE_DIR / "config.sandbox.yaml")
+    cfg.database.path = str(tmp_path / "sandbox.db")
     with TestClient(api_server.create_app(cfg)) as client:
+        _login_admin(client)
         resp = client.get("/api/v1/road-network")
         assert resp.status_code == 200
         body = resp.json()
@@ -1184,11 +1195,13 @@ def test_road_network_endpoint_serves_static_copy_without_stream_urls(monkeypatc
 
     # Unconfigured -> 404
     empty_cfg = AppConfig()
+    empty_cfg.database.path = str(tmp_path / "empty.db")
     with TestClient(api_server.create_app(empty_cfg)) as client:
+        _login_admin(client)
         assert client.get("/api/v1/road-network").status_code == 404
 
 
-def test_vehicles_endpoint_returns_bev_projected_tracks_and_flags_conflicts(monkeypatch):
+def test_vehicles_endpoint_returns_bev_projected_tracks_and_flags_conflicts(monkeypatch, tmp_path):
     """GET /api/v1/vehicles converts pure-vision world (x, z) to (x, y_bp) and marks risk conflicts."""
     import time
     from fastapi.testclient import TestClient
@@ -1252,7 +1265,10 @@ def test_vehicles_endpoint_returns_bev_projected_tracks_and_flags_conflicts(monk
             return []
 
     monkeypatch.setattr(api_server, "YoloPipeline", _FakePipeline)
-    with TestClient(api_server.create_app(AppConfig())) as client:
+    cfg = AppConfig()
+    cfg.database.path = str(tmp_path / "vehicles.db")
+    with TestClient(api_server.create_app(cfg)) as client:
+        _login_admin(client)
         resp = client.get("/api/v1/vehicles")
         assert resp.status_code == 200
         vehicles = resp.json()["vehicles"]
@@ -1261,7 +1277,7 @@ def test_vehicles_endpoint_returns_bev_projected_tracks_and_flags_conflicts(monk
     ]
 
 
-def test_frame_jpeg_exposes_frame_metadata_headers_and_caches_meta(monkeypatch):
+def test_frame_jpeg_exposes_frame_metadata_headers_and_caches_meta(monkeypatch, tmp_path):
     """GET /api/v1/streams/{id}/frame.jpg exposes X-Frame-Id and X-Frame-Timestamp-Ms; cache preserves them."""
     from fastapi.testclient import TestClient
     from yolobase.api import server as api_server
@@ -1271,6 +1287,7 @@ def test_frame_jpeg_exposes_frame_metadata_headers_and_caches_meta(monkeypatch):
 
     # 1. Pipeline preview cache retains the cached frame's metadata when throttling re-encode
     cfg = AppConfig()
+    cfg.database.path = str(tmp_path / "frames.db")
     cfg.preview.max_fps = 1
     pipe = YoloPipeline(cfg)
     hub = PyFrameHub(1, 32, 48, 3)
@@ -1312,7 +1329,8 @@ def test_frame_jpeg_exposes_frame_metadata_headers_and_caches_meta(monkeypatch):
             return None
 
     monkeypatch.setattr(api_server, "YoloPipeline", _FakePipeline)
-    with TestClient(api_server.create_app(AppConfig())) as client:
+    with TestClient(api_server.create_app(cfg)) as client:
+        _login_admin(client)
         r = client.get("/api/v1/streams/cam01/frame.jpg?overlay=true", headers={"Origin": "http://localhost:5174"})
         assert r.status_code == 200
         assert r.headers["cache-control"] == "no-store"

@@ -1,5 +1,5 @@
 # TrafficProject-Backend — 30-Stream Live RTSP Config for TrafficProject-Sandbox
-# Connects to MediaMTX RTSP streams published by TrafficProject-Sandbox (rtsp://127.0.0.1:8554/cam01..cam30).
+# Connects to MediaMTX RTSP streams published by TrafficProject-Sandbox (rtsp://192.168.5.32:8554/cam01..cam30).
 server:
   host: "0.0.0.0"
   port: 8080
@@ -83,37 +83,60 @@ ingest:
   height: 360
   decoder_threads: 1
   streams:
-    - { id: "cam01", name: "Sandbox Cam 01", url: "rtsp://127.0.0.1:8554/cam01" }
-    - { id: "cam02", name: "Sandbox Cam 02", url: "rtsp://127.0.0.1:8554/cam02" }
-    - { id: "cam03", name: "Sandbox Cam 03", url: "rtsp://127.0.0.1:8554/cam03" }
-    - { id: "cam04", name: "Sandbox Cam 04", url: "rtsp://127.0.0.1:8554/cam04" }
-    - { id: "cam05", name: "Sandbox Cam 05", url: "rtsp://127.0.0.1:8554/cam05" }
-    - { id: "cam06", name: "Sandbox Cam 06", url: "rtsp://127.0.0.1:8554/cam06" }
-    - { id: "cam07", name: "Sandbox Cam 07", url: "rtsp://127.0.0.1:8554/cam07" }
-    - { id: "cam08", name: "Sandbox Cam 08", url: "rtsp://127.0.0.1:8554/cam08" }
-    - { id: "cam09", name: "Sandbox Cam 09", url: "rtsp://127.0.0.1:8554/cam09" }
-    - { id: "cam10", name: "Sandbox Cam 10", url: "rtsp://127.0.0.1:8554/cam10" }
-    - { id: "cam11", name: "Sandbox Cam 11", url: "rtsp://127.0.0.1:8554/cam11" }
-    - { id: "cam12", name: "Sandbox Cam 12", url: "rtsp://127.0.0.1:8554/cam12" }
-    - { id: "cam13", name: "Sandbox Cam 13", url: "rtsp://127.0.0.1:8554/cam13" }
-    - { id: "cam14", name: "Sandbox Cam 14", url: "rtsp://127.0.0.1:8554/cam14" }
-    - { id: "cam15", name: "Sandbox Cam 15", url: "rtsp://127.0.0.1:8554/cam15" }
-    - { id: "cam16", name: "Sandbox Cam 16", url: "rtsp://127.0.0.1:8554/cam16" }
-    - { id: "cam17", name: "Sandbox Cam 17", url: "rtsp://127.0.0.1:8554/cam17" }
-    - { id: "cam18", name: "Sandbox Cam 18", url: "rtsp://127.0.0.1:8554/cam18" }
-    - { id: "cam19", name: "Sandbox Cam 19", url: "rtsp://127.0.0.1:8554/cam19" }
-    - { id: "cam20", name: "Sandbox Cam 20", url: "rtsp://127.0.0.1:8554/cam20" }
-    - { id: "cam21", name: "Sandbox Cam 21", url: "rtsp://127.0.0.1:8554/cam21" }
-    - { id: "cam22", name: "Sandbox Cam 22", url: "rtsp://127.0.0.1:8554/cam22" }
-    - { id: "cam23", name: "Sandbox Cam 23", url: "rtsp://127.0.0.1:8554/cam23" }
-    - { id: "cam24", name: "Sandbox Cam 24", url: "rtsp://127.0.0.1:8554/cam24" }
-    - { id: "cam25", name: "Sandbox Cam 25", url: "rtsp://127.0.0.1:8554/cam25" }
-    - { id: "cam26", name: "Sandbox Cam 26", url: "rtsp://127.0.0.1:8554/cam26" }
-    - { id: "cam27", name: "Sandbox Cam 27", url: "rtsp://127.0.0.1:8554/cam27" }
-    - { id: "cam28", name: "Sandbox Cam 28", url: "rtsp://127.0.0.1:8554/cam28" }
-    - { id: "cam29", name: "Sandbox Cam 29", url: "rtsp://127.0.0.1:8554/cam29" }
-    - { id: "cam30", name: "Sandbox Cam 30", url: "rtsp://127.0.0.1:8554/cam30" }
+    - { id: "cam01", name: "Sandbox Cam 01", url: "rtsp://192.168.5.32:8554/cam01" }
+    - { id: "cam02", name: "Sandbox Cam 02", url: "rtsp://192.168.5.32:8554/cam02" }
+    - { id: "cam03", name: "Sandbox Cam 03", url: "rtsp://192.168.5.32:8554/cam03" }
+    - { id: "cam04", name: "Sandbox Cam 04", url: "rtsp://192.168.5.32:8554/cam04" }
+    - { id: "cam05", name: "Sandbox Cam 05", url: "rtsp://192.168.5.32:8554/cam05" }
+    - { id: "cam06", name: "Sandbox Cam 06", url: "rtsp://192.168.5.32:8554/cam06" }
+    - { id: "cam07", name: "Sandbox Cam 07", url: "rtsp://192.168.5.32:8554/cam07" }
+    - { id: "cam08", name: "Sandbox Cam 08", url: "rtsp://192.168.5.32:8554/cam08" }
+    - { id: "cam09", name: "Sandbox Cam 09", url: "rtsp://192.168.5.32:8554/cam09" }
+    - { id: "cam10", name: "Sandbox Cam 10", url: "rtsp://192.168.5.32:8554/cam10" }
+    - { id: "cam11", name: "Sandbox Cam 11", url: "rtsp://192.168.5.32:8554/cam11" }
+    - { id: "cam12", name: "Sandbox Cam 12", url: "rtsp://192.168.5.32:8554/cam12" }
+    - { id: "cam13", name: "Sandbox Cam 13", url: "rtsp://192.168.5.32:8554/cam13" }
+    - { id: "cam14", name: "Sandbox Cam 14", url: "rtsp://192.168.5.32:8554/cam14" }
+    - { id: "cam15", name: "Sandbox Cam 15", url: "rtsp://192.168.5.32:8554/cam15" }
+    - { id: "cam16", name: "Sandbox Cam 16", url: "rtsp://192.168.5.32:8554/cam16" }
+    - { id: "cam17", name: "Sandbox Cam 17", url: "rtsp://192.168.5.32:8554/cam17" }
+    - { id: "cam18", name: "Sandbox Cam 18", url: "rtsp://192.168.5.32:8554/cam18" }
+    - { id: "cam19", name: "Sandbox Cam 19", url: "rtsp://192.168.5.32:8554/cam19" }
+    - { id: "cam20", name: "Sandbox Cam 20", url: "rtsp://192.168.5.32:8554/cam20" }
+    - { id: "cam21", name: "Sandbox Cam 21", url: "rtsp://192.168.5.32:8554/cam21" }
+    - { id: "cam22", name: "Sandbox Cam 22", url: "rtsp://192.168.5.32:8554/cam22" }
+    - { id: "cam23", name: "Sandbox Cam 23", url: "rtsp://192.168.5.32:8554/cam23" }
+    - { id: "cam24", name: "Sandbox Cam 24", url: "rtsp://192.168.5.32:8554/cam24" }
+    - { id: "cam25", name: "Sandbox Cam 25", url: "rtsp://192.168.5.32:8554/cam25" }
+    - { id: "cam26", name: "Sandbox Cam 26", url: "rtsp://192.168.5.32:8554/cam26" }
+    - { id: "cam27", name: "Sandbox Cam 27", url: "rtsp://192.168.5.32:8554/cam27" }
+    - { id: "cam28", name: "Sandbox Cam 28", url: "rtsp://192.168.5.32:8554/cam28" }
+    - { id: "cam29", name: "Sandbox Cam 29", url: "rtsp://192.168.5.32:8554/cam29" }
+    - { id: "cam30", name: "Sandbox Cam 30", url: "rtsp://192.168.5.32:8554/cam30" }
 
 preview:
   jpeg_quality: 75
   max_fps: 15
+
+database:
+  path: "data/traffic.db"
+  session_ttl_seconds: 86400
+  order_img_dir: "data/orderImg"
+
+# 多模态大模型（VLM）纯图像交通事件识别与自动建单（OpenAI 兼容协议）
+# API Key 建议通过环境变量 YOLOEX_VLM_API_KEY 注入，避免提交密钥到仓库
+vlm:
+  enabled: false
+  url: "https://api.openai.com/v1"
+  api_key: ""
+  model_name: ""
+  interval_s: 5.0
+  max_concurrency: 10
+  frame_buffer_size: 5
+  min_confidence: 0.85
+  consecutive_normal_threshold: 10
+  jpeg_quality: 85
+  timeout_s: 60.0
+  detect_temperature: 0.1
+  verify_enabled: true
+  verify_temperature: 0.05
