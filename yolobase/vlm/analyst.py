@@ -397,7 +397,7 @@ class VlmIncidentAnalyst:
             detect_content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img}"}})
 
         raw_detect = await self._call_chat(
-            detect_content, max_tokens=500, temperature=float(self.config.detect_temperature)
+            detect_content, max_tokens=1024, temperature=float(self.config.detect_temperature)
         )
         self._analyses_completed += 1
         result = parse_detection_response(
@@ -440,7 +440,7 @@ class VlmIncidentAnalyst:
                 verify_content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img}"}})
             try:
                 raw_verify = await self._call_chat(
-                    verify_content, max_tokens=800, temperature=float(self.config.verify_temperature)
+                    verify_content, max_tokens=1536, temperature=float(self.config.verify_temperature)
                 )
                 confirmed, verify_reason, evidence_location = parse_verification_response(stream_id, raw_verify)
             except Exception as exc:

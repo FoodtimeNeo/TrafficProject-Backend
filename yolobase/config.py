@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any, Literal
 
@@ -167,7 +168,27 @@ class AppConfig(BaseModel):
         return p if p.is_absolute() else (BASE_DIR / p)
 
 
+def _load_dotenv_if_present(env_path: Path) -> None:
+    """Populate unset environment variables from a local .env file without extra deps."""
+    if not env_path.is_file():
+        return
+    with open(env_path, "r", encoding="utf-8") as f:
+        for raw_line in f:
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            if not key:
+                continue
+            val = val.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in {"'", '"'}:
+                val = val[1:-1]
+            os.environ.setdefault(key, val)
+
+
 def load_config(path: Path | str | None = None) -> AppConfig:
+    _load_dotenv_if_present(BASE_DIR / ".env")
     cfg_path = Path(path) if path else DEFAULT_CONFIG_PATH
     if not cfg_path.exists():
         return AppConfig()

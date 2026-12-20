@@ -41,6 +41,11 @@ logs/
 .DS_Store
 Thumbs.db
 
+# Local env / secrets
+.env
+.env.*
+!.env.example
+
 # Local SQLite databases, journals & uploaded order images
 data/*.db
 data/*.db-wal
