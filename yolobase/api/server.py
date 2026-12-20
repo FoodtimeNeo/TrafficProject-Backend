@@ -942,9 +942,11 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
         interval = 1.0 / fps
 
         async def gen():
+            loop = asyncio.get_running_loop()
             while True:
                 if await request.is_disconnected():
                     break
+                started = loop.time()
                 jpg = await asyncio.to_thread(p.get_preview_jpeg, stream_id, overlay=overlay, style=style)
                 if jpg is not None:
                     yield (
@@ -954,7 +956,7 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
                         + jpg
                         + b"\r\n"
                     )
-                await asyncio.sleep(interval)
+                await asyncio.sleep(max(0.0, interval - (loop.time() - started)))
 
         return StreamingResponse(
             gen(),
