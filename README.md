@@ -51,6 +51,30 @@ python main.py
 python -c "import uvicorn; from yolobase.config import load_config; from yolobase.api import create_app; uvicorn.run(create_app(load_config('config.sandbox.yaml')), host='0.0.0.0', port=8080)"
 ```
 
+### 30 路沙盘逐帧检测基准
+
+同机测试使用 [config.sandbox.benchmark.yaml](config.sandbox.benchmark.yaml)。沙盘本机配置使用 30 路、640×360，推流目标设为 30 FPS。后端使用道路五类权重、TensorRT FP16、CUDA Graph 和 Fused CUDA Letterbox，检测输入为 384×640，每批最多 15 帧。关闭跳帧，对管线取到的每帧执行 YOLO。传统视觉与 CPU 上的 RT-DETR 复核保持开启。
+
+将 `road5_yolo26s_tight.pt` 和 `rtdetr-l.pt` 放进 `models/`，在目标机编译原生扩展并启动沙盘。使用以下命令运行后端，或单独使用后面的压测命令。
+
+```powershell
+python main.py --config config.sandbox.benchmark.yaml
+```
+
+在 RTX 4060 Ti 16 GB 上对照 INT8 时，将 64 张有代表性的沙盘画面放入本机的 `models/cache/calibration/sandbox`，再生成 INT8 配置。INT8 使用独立缓存路径，便于在目标 GPU 上生成对应引擎。替换校准集后使用新的缓存目录。
+
+```powershell
+$variant = Get-Content -Raw -Encoding UTF8 config.sandbox.benchmark.yaml
+$variant = $variant.Replace('precision: "fp16"', 'precision: "int8"')
+$variant = $variant.Replace('calib_dir: ""', 'calib_dir: "models/cache/calibration/sandbox"')
+$variant = $variant.Replace('engine_cache_dir: "models/cache"', 'engine_cache_dir: "models/cache/benchmark-int8"')
+New-Item -ItemType Directory -Path logs -Force | Out-Null
+Set-Content -Path logs/config.sandbox.benchmark.int8.yaml -Value $variant -Encoding UTF8
+python scripts/benchmark_deployment.py config.sandbox.benchmark.yaml logs/config.sandbox.benchmark.int8.yaml --seconds 60 --repeats 2 --output logs/sandbox-benchmark.jsonl
+```
+
+压测脚本直接启动推理管线，压测期间应停止单独运行的后端进程。比较 `detected_fps`、最慢一路以及全窗口 P95 帧龄，并记录沙盘实际生成的新画面率。RTSP 推流可重复最近的画面来补足目标帧率。
+
 ## 道路风险模块（真实数据替代方案）
 
 本仓库把原来两条“不可追溯”的风险链路改成了可运行、可复现的真实数据实现：
